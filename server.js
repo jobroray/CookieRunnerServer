@@ -1152,7 +1152,7 @@ app.post('/api/webhooks/square', async (req, res) => {
         const squareProduct = payment.application_details?.square_product;
      console.log(`📱 Square product: ${squareProduct}`);
 
-     if (squareProduct !== 'SQUARE_POS' || order.referenceId === 'POS_BAKE_TICKET') {
+     if (!['SQUARE_POS', 'RESTAURANTS'].includes(squareProduct) || order.referenceId === 'POS_BAKE_TICKET') {
          console.log(`⏭️ Skipping: not an in-person SQUARE_POS order (${squareProduct})`);
          return;
      }
