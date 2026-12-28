@@ -1121,20 +1121,36 @@ app.post('/api/webhooks/square', async (req, res) => {
 
     try {
         const event = req.body;
-        if (event.type !== 'payment.updated') return;
+        console.log(`🔔 Webhook received: ${event.type}`);
+
+        if (event.type !== 'payment.updated' && event.type !== 'payment.created') {
+            console.log(`⏭️ Ignoring event type: ${event.type}`);
+            return;
+        }
 
         const payment = event.data?.object?.payment;
-        if (!payment || payment.status !== 'COMPLETED' || !payment.order_id) return;
+        console.log(`💳 Payment status: ${payment?.status} | Order ID: ${payment?.order_id}`);
+
+        if (!payment || payment.status !== 'COMPLETED' || !payment.order_id) {
+            console.log('⏭️ Skipping: payment not COMPLETED or missing order_id');
+            return;
+        }
 
         const orderId = payment.order_id;
-        if (processedPosOrders.has(orderId)) return;
+        if (processedPosOrders.has(orderId)) {
+            console.log(`⏭️ Skipping: already processed order ${orderId}`);
+            return;
+        }
         processedPosOrders.add(orderId);
 
         const { result: { order } } = await squareClient.ordersApi.retrieveOrder(orderId);
-        if (!order || !order.lineItems || order.lineItems.length === 0) return;
+        if (!order || !order.lineItems || order.lineItems.length === 0) {
+            console.log(`⏭️ Skipping: order ${orderId} has no line items`);
+            return;
+        }
 
-        // Skip online/app orders (they already have fulfillments) and our own bake tickets
         if ((order.fulfillments && order.fulfillments.length > 0) || order.referenceId === 'POS_BAKE_TICKET') {
+            console.log(`⏭️ Skipping: order ${orderId} already has a fulfillment or is a bake ticket`);
             return;
         }
 
@@ -1184,7 +1200,7 @@ app.post('/api/webhooks/square', async (req, res) => {
 
         console.log(`🍪 Sent POS order ${orderId} to home printer as bake ticket ${bakeTicket.id}`);
     } catch (error) {
-        console.error('❌ Square webhook error:', error.message);
+        console.error('❌ Square webhook error:', error.message, error.errors || '');
     }
 });
 
