@@ -1218,13 +1218,37 @@ app.post('/api/webhooks/square', async (req, res) => {
             }
         });
 
-        await squareClient.ordersApi.payOrder(bakeTicket.id, {
-            idempotencyKey: randomUUID(),
-            orderVersion: bakeTicket.version,
-            paymentIds: []
-        });
+        const { result: { order: paidTicket } } = await squareClient.ordersApi.payOrder(bakeTicket.id, {
+         idempotencyKey: randomUUID(),
+         orderVersion: bakeTicket.version,
+         paymentIds: []
+     });
 
-        console.log(`🍪 Sent POS order ${orderId} to home printer as bake ticket ${bakeTicket.id} (Recipient: ${recipient.displayName})`);
+     console.log(`🍪 Sent POS order ${orderId} to home printer as bake ticket ${paidTicket.id} (Recipient: ${recipient.displayName})`);
+
+     // Wait 15 seconds so the home POS prints the ticket, then auto-complete it
+     const fulfillmentUid = paidTicket.fulfillments?.[0]?.uid;
+     if (fulfillmentUid) {
+         setTimeout(async () => {
+             try {
+                 await squareClient.ordersApi.updateOrder(paidTicket.id, {
+                     idempotencyKey: randomUUID(),
+                     order: {
+                         locationId: process.env.SQUARE_LOCATION_ID,
+                         version: paidTicket.version,
+                         state: 'COMPLETED',
+                         fulfillments: [{
+                             uid: fulfillmentUid,
+                             state: 'COMPLETED'
+                         }]
+                     }
+                 });
+                 console.log(`✅ Auto-completed duplicate bake ticket ${paidTicket.id}`);
+             } catch (closeErr) {
+                 console.error(`⚠️ Could not auto-complete bake ticket ${paidTicket.id}:`, closeErr.message);
+             }
+         }, 15000);
+     }
     } catch (error) {
         console.error('❌ Square webhook error:', error.message, error.errors || '');
     }
