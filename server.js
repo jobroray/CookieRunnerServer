@@ -1294,7 +1294,145 @@ const lineItems = items.map((item, index) => {
         });
     }
 });
+// ==========================================
+// WALK-UP POS -> HOME PRINTER ROUTES
+// ==========================================
 
+// 1. ONE-TIME HELPER: Generate a Device Code to pair your business Square Terminal
+app.post('/api/terminal/pair', async (req, res) => {
+    try {
+        const { randomUUID } = require('crypto');
+        const { result } = await squareClient.devicesApi.createDeviceCode({
+            idempotencyKey: randomUUID(),
+            deviceCode: {
+                name: 'Business Counter Terminal',
+                productType: 'TERMINAL_API',
+                locationId: process.env.SQUARE_LOCATION_ID
+            }
+        });
+        res.json({
+            code: result.deviceCode.code, // Type this code into the Terminal's "Sign in with Device Code" screen
+            deviceCodeId: result.deviceCode.id,
+            status: result.deviceCode.status
+        });
+    } catch (error) {
+        console.error('Terminal pair error:', error);
+        res.status(500).json({ error: error.message });
+    }
+});
+
+// 2. ONE-TIME HELPER: Check your paired Terminal's deviceId
+app.get('/api/terminal/devices', async (req, res) => {
+    try {
+        const { result } = await squareClient.devicesApi.listDeviceCodes({
+            locationId: process.env.SQUARE_LOCATION_ID,
+            productType: 'TERMINAL_API'
+        });
+        res.json(result.deviceCodes || []);
+    } catch (error) {
+        res.status(500).json({ error: error.message });
+    }
+});
+
+// 3. MAIN ROUTE: Place a walk-up order (Cash or Card/Tap) & auto-print at home
+app.post('/api/walkup-order', async (req, res) => {
+    try {
+        const { customerName, items, paymentMethod } = req.body; // paymentMethod: 'CARD' or 'CASH'
+        const { randomUUID } = require('crypto');
+
+        if (!items || items.length === 0) {
+            return res.status(400).json({ error: 'No items provided' });
+        }
+
+        const lineItems = items.map(item => {
+            const lineItem = {
+                catalogObjectId: item.variationId || item.catalogObjectId,
+                quantity: String(item.quantity || 1)
+            };
+            if (item.modifiers && item.modifiers.length > 0) {
+                lineItem.modifiers = item.modifiers.map(mod => ({
+                    catalogObjectId: mod.id,
+                    quantity: String(mod.quantity || 1)
+                }));
+            }
+            return lineItem;
+        });
+
+        // A. Create the ASAP Pickup Order (this is what triggers your mom's auto-printer once paid)
+        const { result: orderResult } = await squareClient.ordersApi.createOrder({
+            idempotencyKey: randomUUID(),
+            order: {
+                locationId: process.env.SQUARE_LOCATION_ID,
+                lineItems,
+                fulfillments: [{
+                    type: 'PICKUP',
+                    state: 'PROPOSED',
+                    pickupDetails: {
+                        scheduleType: 'ASAP',
+                        prepTimeDuration: 'PT35M',
+                        recipient: {
+                            displayName: customerName || 'Walk-Up Customer'
+                        }
+                    }
+                }]
+            }
+        });
+
+        const order = orderResult.order;
+        const orderTotal = Number(order.totalMoney.amount);
+
+        // B. Handle CASH payment (marks paid immediately -> prints at home right away)
+        if (paymentMethod === 'CASH') {
+            const { result: payResult } = await squareClient.paymentsApi.createPayment({
+                idempotencyKey: randomUUID(),
+                sourceId: 'CASH',
+                orderId: order.id,
+                locationId: process.env.SQUARE_LOCATION_ID,
+                amountMoney: { amount: BigInt(orderTotal), currency: 'USD' },
+                cashDetails: {
+                    buyerSuppliedMoney: { amount: BigInt(orderTotal), currency: 'USD' }
+                }
+            });
+
+            return res.json({
+                success: true,
+                paymentMethod: 'CASH',
+                orderId: order.id,
+                paymentId: payResult.payment.id,
+                totalDollars: orderTotal / 100
+            });
+        }
+
+        // C. Handle CARD / TAP payment (wakes up your business Terminal -> prints at home on approval)
+        if (!process.env.BUSINESS_TERMINAL_DEVICE_ID) {
+            return res.status(500).json({ error: 'BUSINESS_TERMINAL_DEVICE_ID is not set in Render' });
+        }
+
+        const { result: checkoutResult } = await squareClient.terminalApi.createTerminalCheckout({
+            idempotencyKey: randomUUID(),
+            checkout: {
+                amountMoney: { amount: BigInt(orderTotal), currency: 'USD' },
+                orderId: order.id,
+                deviceOptions: {
+                    deviceId: process.env.BUSINESS_TERMINAL_DEVICE_ID
+                }
+            }
+        });
+
+        res.json({
+            success: true,
+            paymentMethod: 'CARD',
+            orderId: order.id,
+            checkoutId: checkoutResult.checkout.id,
+            status: checkoutResult.checkout.status,
+            totalDollars: orderTotal / 100
+        });
+
+    } catch (error) {
+        console.error('❌ Walk-up order error:', error);
+        res.status(500).json({ error: error.message, squareErrors: error.errors || [] });
+    }
+});
 // START SERVER
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, '0.0.0.0', () => {
