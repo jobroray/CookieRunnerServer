@@ -96,9 +96,9 @@ async function buildSharedTimeline(squareClient, locationId, businessHours, loca
         const orderCreatedAt = moment(order.createdAt).tz(locationTimezone);
         const dayOfWeek = orderCreatedAt.format('ddd').toUpperCase();
         const createdMinutes = orderCreatedAt.hour() * 60 + orderCreatedAt.minute();
-        
+
         const todaysHours = businessHours.find(period => period.dayOfWeek === dayOfWeek);
-        
+
         let isOpenWhenOrdered = false;
         let baseEarliestTime = null;
 
@@ -118,7 +118,7 @@ async function buildSharedTimeline(squareClient, locationId, businessHours, loca
         if (isOpenWhenOrdered) {
             baseEarliestTime = orderCreatedAt.clone();
         } else if (!baseEarliestTime) {
-             baseEarliestTime = orderCreatedAt.clone().add(1, 'day').startOf('day').add(9, 'hours');
+            baseEarliestTime = orderCreatedAt.clone().add(1, 'day').startOf('day').add(9, 'hours');
         }
 
         let candidateTime = baseEarliestTime.add(minPrepTimeMinutes, 'minutes');
@@ -156,13 +156,13 @@ app.get('/api/inventory', async (req, res) => {
                 }
             });
         }
-        
+
         if (result.relatedObjects) {
             result.relatedObjects.forEach(obj => {
                 if (obj.type === 'IMAGE' && obj.imageData) {
                     imageMap[obj.id] = obj.imageData.url;
                 }
-                
+
                 if (obj.type === 'MODIFIER_LIST' && obj.modifierListData) {
                     const options = (obj.modifierListData.modifiers || [])
                         .filter(mod => {
@@ -173,7 +173,7 @@ app.get('/api/inventory', async (req, res) => {
                         .map(mod => {
                             const modifierData = mod.modifierData;
                             const allowsQuantity = modifierData.quantityEnabled === true;
-                            
+
                             return {
                                 id: mod.id,
                                 name: modifierData.name,
@@ -195,11 +195,11 @@ app.get('/api/inventory', async (req, res) => {
         let inventoryMap = {};
         try {
             console.log('🔍 Fetching inventory for location:', process.env.SQUARE_LOCATION_ID);
-            
+
             const inventoryResult = await squareClient.inventoryApi.batchRetrieveInventoryCounts({
                 locationIds: [process.env.SQUARE_LOCATION_ID]
             });
-            
+
             if (inventoryResult.result.counts) {
                 inventoryResult.result.counts.forEach(count => {
                     if (!inventoryMap[count.catalogObjectId]) {
@@ -224,26 +224,26 @@ app.get('/api/inventory', async (req, res) => {
 
         const formattedItems = result.objects.filter(obj => obj.type === 'ITEM').map(item => {
             const itemData = item.itemData;
-            
+
             const variations = (itemData.variations || []).map(variation => {
                 const variationData = variation.itemVariationData;
-                
+
                 let inventory = inventoryMap[variation.id];
                 if (!inventory) {
                     inventory = inventoryMap[item.id];
                 }
-                
+
                 const trackInventoryFlag = variationData.trackInventory === true;
                 const hasInventoryData = !!inventory;
                 const isStockManaged = hasInventoryData || trackInventoryFlag;
-                
+
                 let stockQuantity = null;
                 if (inventory) {
                     stockQuantity = inventory.quantity;
                 } else if (isStockManaged) {
                     stockQuantity = 0;
                 }
-                
+
                 return {
                     id: variation.id,
                     name: variationData.name,
@@ -253,16 +253,16 @@ app.get('/api/inventory', async (req, res) => {
                     isStockManaged: isStockManaged
                 };
             });
-            
+
             const defaultVariation = variations[0] || { price: 0, stockQuantity: null, isStockManaged: false };
             const imageId = itemData.imageIds ? itemData.imageIds[0] : null;
-            const imageUrl = imageId ? imageMap[imageId] : null; 
-            
+            const imageUrl = imageId ? imageMap[imageId] : null;
+
             const linkedGroups = (itemData.modifierListInfo || [])
                 .map(info => {
                     const baseGroup = modifierGroupMap[info.modifierListId];
                     if (!baseGroup) return null;
-                    
+
                     return {
                         id: baseGroup.id,
                         name: baseGroup.name,
@@ -274,7 +274,7 @@ app.get('/api/inventory', async (req, res) => {
                 })
                 .filter(Boolean);
 
-            const isFeaturedCookie = (itemData.categories || []).some(cat => categoryMap[cat.id] === "Featured") || 
+            const isFeaturedCookie = (itemData.categories || []).some(cat => categoryMap[cat.id] === "Featured") ||
                                      (categoryMap[itemData.categoryId] === "Featured");
 
             return {
@@ -292,7 +292,7 @@ app.get('/api/inventory', async (req, res) => {
                 variations: variations
             };
         });
-        
+
         res.json(formattedItems);
 
     } catch (error) {
@@ -305,7 +305,7 @@ app.get('/api/inventory', async (req, res) => {
 app.post('/api/customer', async (req, res) => {
     try {
         const { name, phone, email } = req.body;
-        
+
         const searchResult = await squareClient.customersApi.searchCustomers({
             query: {
                 filter: {
@@ -315,32 +315,32 @@ app.post('/api/customer', async (req, res) => {
                 }
             }
         });
-        
+
         if (searchResult.result.customers && searchResult.result.customers.length > 0) {
             const existingCustomer = searchResult.result.customers[0];
-            return res.json({ 
+            return res.json({
                 customerId: existingCustomer.id,
-                isNew: false 
+                isNew: false
             });
         }
-        
+
         const createResult = await squareClient.customersApi.createCustomer({
             givenName: name.split(' ')[0],
             familyName: name.split(' ').slice(1).join(' ') || '',
             emailAddress: email,
             phoneNumber: phone
         });
-        
-        res.json({ 
+
+        res.json({
             customerId: createResult.result.customer.id,
-            isNew: true 
+            isNew: true
         });
-        
+
     } catch (error) {
         console.error('Error with customer:', error);
-        res.status(500).json({ 
+        res.status(500).json({
             error: 'Failed to process customer',
-            details: error.message 
+            details: error.message
         });
     }
 });
@@ -396,9 +396,9 @@ app.post('/api/validate-discount', async (req, res) => {
         }
     } catch (error) {
         console.error('❌ Error validating discount:', error);
-        res.status(500).json({ 
+        res.status(500).json({
             error: 'Failed to validate discount code',
-            details: error.message 
+            details: error.message
         });
     }
 });
@@ -406,11 +406,11 @@ app.post('/api/validate-discount', async (req, res) => {
 app.get('/api/orders/active', async (req, res) => {
     try {
         const customerId = req.query.customerId;
-        
+
         if (!customerId) {
             return res.status(400).json({ error: 'customerId required' });
         }
-        
+
         const { result } = await squareClient.ordersApi.searchOrders({
             locationIds: [process.env.SQUARE_LOCATION_ID],
             query: {
@@ -465,9 +465,9 @@ app.get('/api/orders/active', async (req, res) => {
         res.json(orders);
     } catch (error) {
         console.error('Error fetching active orders:', error);
-        res.status(500).json({ 
+        res.status(500).json({
             error: 'Failed to fetch active orders',
-            details: error.message 
+            details: error.message
         });
     }
 });
@@ -475,11 +475,11 @@ app.get('/api/orders/active', async (req, res) => {
 app.get('/api/orders/past', async (req, res) => {
     try {
         const customerId = req.query.customerId;
-        
+
         if (!customerId) {
             return res.status(400).json({ error: 'customerId required' });
         }
-        
+
         const { result } = await squareClient.ordersApi.searchOrders({
             locationIds: [process.env.SQUARE_LOCATION_ID],
             query: {
@@ -529,9 +529,9 @@ app.get('/api/orders/past', async (req, res) => {
         res.json(orders);
     } catch (error) {
         console.error('Error fetching past orders:', error);
-        res.status(500).json({ 
+        res.status(500).json({
             error: 'Failed to fetch past orders',
-            details: error.message 
+            details: error.message
         });
     }
 });
@@ -544,53 +544,53 @@ app.get('/api/available-pickup-times', async (req, res) => {
         const maxOrdersPerWindow = 2;
         const slotIntervalMinutes = 15;
         const minPrepTimeMinutes = 35;
-        
+
         const locationResult = await squareClient.locationsApi.retrieveLocation(process.env.SQUARE_LOCATION_ID);
         const businessHours = locationResult.result.location.businessHours?.periods || [];
-        
+
         if (businessHours.length === 0) {
             return res.json({ pickupTimes: [], metadata: { error: 'No business hours' } });
         }
-        
+
         const ordersBySlot = await buildSharedTimeline(
-            squareClient, 
-            process.env.SQUARE_LOCATION_ID, 
-            businessHours, 
-            locationTimezone, 
-            minPrepTimeMinutes, 
+            squareClient,
+            process.env.SQUARE_LOCATION_ID,
+            businessHours,
+            locationTimezone,
+            minPrepTimeMinutes,
             maxOrdersPerWindow
         );
-        
+
         let currentSlot = now.clone().add(minPrepTimeMinutes, 'minutes');
         const currentMinute = currentSlot.minute();
         const roundedMinute = Math.ceil(currentMinute / slotIntervalMinutes) * slotIntervalMinutes;
         currentSlot.minute(roundedMinute).second(0).millisecond(0);
-        
+
         const availableSlots = [];
         const endDate = now.clone().add(maxDaysAhead, 'days');
         let iterations = 0;
         const maxIterations = 2000;
-        
+
         while (currentSlot.isBefore(endDate) && availableSlots.length < 200 && iterations < maxIterations) {
             iterations++;
-            
+
             const dayOfWeek = currentSlot.format('ddd').toUpperCase();
             const currentMinutes = currentSlot.hour() * 60 + currentSlot.minute();
             const dayPeriods = businessHours.filter(period => period.dayOfWeek === dayOfWeek);
-            
+
             if (dayPeriods.length > 0) {
                 for (const period of dayPeriods) {
                     const [startHour, startMin] = period.startLocalTime.split(':').map(Number);
                     const [endHour, endMin] = period.endLocalTime.split(':').map(Number);
                     const startMinutes = startHour * 60 + startMin;
                     const endMinutes = endHour * 60 + endMin;
-                    
+
                     if (currentMinutes >= startMinutes && currentMinutes < endMinutes) {
                         const minutesSinceOpening = currentMinutes - startMinutes;
-                        
+
                         if (minutesSinceOpening >= minPrepTimeMinutes) {
                             const remainder = currentSlot.minute() % slotIntervalMinutes;
-                            
+
                             if (remainder === 0 && canBookSlot(currentSlot, ordersBySlot, maxOrdersPerWindow)) {
                                 availableSlots.push({ time: currentSlot.toISOString() });
                             }
@@ -598,14 +598,14 @@ app.get('/api/available-pickup-times', async (req, res) => {
                         }
                     }
                 }
-                
+
                 currentSlot.add(slotIntervalMinutes, 'minutes');
             } else {
                 currentSlot.add(1, 'day').startOf('day');
             }
         }
-        
-        res.json({ 
+
+        res.json({
             pickupTimes: availableSlots.map(slot => slot.time),
             metadata: {
                 totalSlots: availableSlots.length,
@@ -614,7 +614,7 @@ app.get('/api/available-pickup-times', async (req, res) => {
                 prepTimeMinutes: minPrepTimeMinutes
             }
         });
-        
+
     } catch (error) {
         console.error('❌ Error:', error);
         res.status(500).json({ error: 'Failed to generate pickup times', details: error.message });
@@ -626,21 +626,21 @@ app.get('/api/debug-timeline', async (req, res) => {
         const locationTimezone = 'America/Chicago';
         const minPrepTimeMinutes = 35;
         const maxOrdersPerWindow = 2;
-        
+
         const locationResult = await squareClient.locationsApi.retrieveLocation(process.env.SQUARE_LOCATION_ID);
         const businessHours = locationResult.result.location.businessHours?.periods || [];
-        
+
         const ordersBySlot = await buildSharedTimeline(
-            squareClient, 
-            process.env.SQUARE_LOCATION_ID, 
-            businessHours, 
-            locationTimezone, 
-            minPrepTimeMinutes, 
+            squareClient,
+            process.env.SQUARE_LOCATION_ID,
+            businessHours,
+            locationTimezone,
+            minPrepTimeMinutes,
             maxOrdersPerWindow
         );
         const auditLog = ordersBySlot._auditLog || [];
         delete ordersBySlot._auditLog;
-        
+
         const futureDate = moment().add(7, 'days').toDate();
         const ordersResult = await squareClient.ordersApi.searchOrders({
             locationIds: [process.env.SQUARE_LOCATION_ID],
@@ -663,8 +663,8 @@ app.get('/api/debug-timeline', async (req, res) => {
             createdAt: moment(o.createdAt).tz(locationTimezone).format('ddd M/D h:mm A'),
             scheduleType: o.fulfillments?.[0]?.pickupDetails?.scheduleType || 'UNKNOWN',
             rawPickupAt: o.fulfillments?.[0]?.pickupDetails?.pickupAt || 'NONE',
-            formattedPickup: o.fulfillments?.[0]?.pickupDetails?.pickupAt 
-                ? moment(o.fulfillments[0].pickupDetails.pickupAt).tz(locationTimezone).format('ddd M/D h:mm A') 
+            formattedPickup: o.fulfillments?.[0]?.pickupDetails?.pickupAt
+                ? moment(o.fulfillments[0].pickupDetails.pickupAt).tz(locationTimezone).format('ddd M/D h:mm A')
                 : 'N/A'
         }));
 
@@ -675,7 +675,7 @@ app.get('/api/debug-timeline', async (req, res) => {
             totalOrdersFound: cleanOrders.length,
             orderData: cleanOrders
         });
-        
+
     } catch (error) {
         console.error('❌ Debug Error:', error);
         res.status(500).json({ error: error.message });
@@ -699,7 +699,7 @@ app.get('/api/debug-orders', async (req, res) => {
             },
             limit: 100
         });
-        
+
         const orderDetails = [];
         if (allOrdersResult.result.orders) {
             allOrdersResult.result.orders.forEach(order => {
@@ -709,7 +709,7 @@ app.get('/api/debug-orders', async (req, res) => {
                     createdAt: order.createdAt,
                     fulfillments: []
                 };
-                
+
                 if (order.fulfillments) {
                     order.fulfillments.forEach(f => {
                         const fDetail = {
@@ -731,7 +731,7 @@ app.get('/api/debug-orders', async (req, res) => {
                 orderDetails.push(detail);
             });
         }
-        
+
         res.json({
             totalOrders: allOrdersResult.result.orders?.length || 0,
             orders: orderDetails,
@@ -741,7 +741,7 @@ app.get('/api/debug-orders', async (req, res) => {
                 endDate: moment().add(7, 'days').format('M/D/YYYY h:mm A')
             }
         });
-        
+
     } catch (error) {
         console.error('❌ Error:', error);
         res.status(500).json({ error: error.message });
@@ -755,46 +755,46 @@ app.get('/api/calculate-immediate-pickup', async (req, res) => {
         const minPrepTimeMinutes = 35;
         const maxOrdersPerWindow = 2;
         const slotInterval = 5;
-        
+
         const locationResult = await squareClient.locationsApi.retrieveLocation(process.env.SQUARE_LOCATION_ID);
         const businessHours = locationResult.result.location.businessHours?.periods || [];
-        
+
         if (businessHours.length === 0) {
             return res.status(400).json({ error: 'Store is currently closed' });
         }
-        
+
         const ordersBySlot = await buildSharedTimeline(
-            squareClient, 
-            process.env.SQUARE_LOCATION_ID, 
-            businessHours, 
-            locationTimezone, 
-            minPrepTimeMinutes, 
+            squareClient,
+            process.env.SQUARE_LOCATION_ID,
+            businessHours,
+            locationTimezone,
+            minPrepTimeMinutes,
             maxOrdersPerWindow
         );
-        
+
         let candidateTime = now.clone().add(minPrepTimeMinutes, 'minutes');
         const currentMinute = candidateTime.minute();
         const roundedMinute = Math.ceil(currentMinute / slotInterval) * slotInterval;
         candidateTime.minute(roundedMinute).second(0).millisecond(0);
-        
+
         let iterations = 0;
         const maxIterations = 500;
-        
+
         while (iterations < maxIterations) {
             iterations++;
-            
+
             const dayOfWeek = candidateTime.format('ddd').toUpperCase();
             const candidateMinutes = candidateTime.hour() * 60 + candidateTime.minute();
-            
+
             let isWithinHours = false;
             for (const period of businessHours) {
                 if (period.dayOfWeek !== dayOfWeek) continue;
-                
+
                 const [startHour, startMin] = period.startLocalTime.split(':').map(Number);
                 const [endHour, endMin] = period.endLocalTime.split(':').map(Number);
                 const startMinutes = startHour * 60 + startMin;
                 const endMinutes = endHour * 60 + endMin;
-                
+
                 if (candidateMinutes >= startMinutes && candidateMinutes < endMinutes) {
                     const minutesSinceOpening = candidateMinutes - startMinutes;
                     if (minutesSinceOpening >= minPrepTimeMinutes) {
@@ -803,7 +803,7 @@ app.get('/api/calculate-immediate-pickup', async (req, res) => {
                     }
                 }
             }
-            
+
             if (isWithinHours) {
                 if (canBookSlot(candidateTime, ordersBySlot, maxOrdersPerWindow)) {
                     return res.json({
@@ -813,12 +813,12 @@ app.get('/api/calculate-immediate-pickup', async (req, res) => {
                     });
                 }
             }
-            
+
             candidateTime.add(slotInterval, 'minutes');
         }
-        
+
         return res.status(400).json({ error: 'No available pickup times' });
-        
+
     } catch (error) {
         console.error('❌ Error:', error);
         return res.status(500).json({ error: 'Failed to calculate pickup time', details: error.message });
@@ -830,66 +830,66 @@ app.get('/api/delivery-availability', async (req, res) => {
     try {
         const locationTimezone = 'America/Chicago';
         const now = moment().tz(locationTimezone);
-        
+
         const deliveryEnabled = process.env.DELIVERY_ENABLED === 'true';
         const deliveryFee = parseFloat(process.env.DELIVERY_FEE) || 5.00;
         const minPrepTimeMinutes = parseInt(process.env.MIN_PREP_TIME_MINUTES) || 35;
         const deliveryMinTime = parseInt(process.env.DELIVERY_MIN_TIME) || 5;
         const deliveryMaxTime = parseInt(process.env.DELIVERY_MAX_TIME) || 15;
-        
+
         if (!deliveryEnabled) {
             return res.json({
                 available: false,
                 reason: 'Delivery is not currently available'
             });
         }
-        
+
         const locationResult = await squareClient.locationsApi.retrieveLocation(
             process.env.SQUARE_LOCATION_ID
         );
-        
+
         const location = locationResult.result.location;
         const businessHours = location.businessHours?.periods || [];
-        
+
         if (businessHours.length === 0) {
             return res.json({
                 available: false,
                 reason: 'Store is currently closed'
             });
         }
-        
+
         const dayOfWeek = now.format('ddd').toUpperCase();
         const currentMinutes = now.hour() * 60 + now.minute();
-        
+
         const dayPeriods = businessHours.filter(period => period.dayOfWeek === dayOfWeek);
         let isOpen = false;
-        
+
         for (const period of dayPeriods) {
             const [startHour, startMin] = period.startLocalTime.split(':').map(Number);
             const [endHour, endMin] = period.endLocalTime.split(':').map(Number);
-            
+
             const startMinutes = startHour * 60 + startMin;
             const endMinutes = endHour * 60 + endMin;
-            
+
             if (currentMinutes >= startMinutes && currentMinutes < endMinutes) {
                 isOpen = true;
                 break;
             }
         }
-        
+
         if (!isOpen) {
             return res.json({
                 available: false,
                 reason: 'Store is not currently open for delivery'
             });
         }
-        
+
         const totalMinTime = minPrepTimeMinutes + deliveryMinTime;
         const totalMaxTime = minPrepTimeMinutes + deliveryMaxTime;
-        
+
         const deliveryStart = now.clone().add(totalMinTime, 'minutes');
         const deliveryEnd = now.clone().add(totalMaxTime, 'minutes');
-        
+
         res.json({
             available: true,
             deliveryFee: deliveryFee,
@@ -901,7 +901,7 @@ app.get('/api/delivery-availability', async (req, res) => {
             deliveryEnd: deliveryEnd.toISOString(),
             deliveryFeeFormatted: `$${deliveryFee.toFixed(2)}`
         });
-        
+
     } catch (error) {
         console.error('❌ Error checking delivery availability:', error);
         res.status(500).json({
@@ -919,7 +919,7 @@ app.get('/api/test-square-fulfillment', async (req, res) => {
             process.env.SQUARE_LOCATION_ID
         );
         const location = locationResult.result.location;
-        
+
         res.json({
             locationId: location.id,
             name: location.name,
@@ -940,15 +940,15 @@ app.get('/api/test-square-fulfillment', async (req, res) => {
 // PAYMENT PROCESSING ENDPOINT
 app.post('/api/process-payment', async (req, res) => {
     try {
-        const { 
-            nonce, 
-            amount, 
-            customerId, 
+        const {
+            nonce,
+            amount,
+            customerId,
             customerEmail,
             customerName,
             customerPhone,
-            pickupAt, 
-            discountCode, 
+            pickupAt,
+            discountCode,
             items,
             fulfillmentType,
             deliveryAddress,
@@ -1001,7 +1001,7 @@ app.post('/api/process-payment', async (req, res) => {
         });
 
         let fulfillments = undefined;
-        
+
         if (fulfillmentType === 'delivery') {
             fulfillments = [{
                 type: 'DELIVERY',
@@ -1053,14 +1053,14 @@ app.post('/api/process-payment', async (req, res) => {
 
         const { result: orderResult } = await squareClient.ordersApi.createOrder(orderRequest);
         const orderTotal = Number(orderResult.order.totalMoney.amount);
-        
+
         if (orderTotal === 0) {
             try {
                 const payOrderResult = await squareClient.ordersApi.payOrder(orderResult.order.id, {
                     idempotencyKey: paymentIdempotencyKey,
                     orderVersion: orderResult.order.version
                 });
-                
+
                 return res.json({
                     success: true,
                     orderId: payOrderResult.result.order.id,
@@ -1103,7 +1103,7 @@ app.post('/api/process-payment', async (req, res) => {
 
     } catch (error) {
         console.error('❌ Payment processing error:', error.message);
-        res.status(500).json({ 
+        res.status(500).json({
             error: 'Payment failed',
             details: error.message,
             squareErrors: error.errors || []
@@ -1115,20 +1115,6 @@ app.post('/api/process-payment', async (req, res) => {
 // POS -> HOME AUTO-PRINTER WEBHOOK
 // ==========================================
 const processedPosOrders = new Set();
-
-// 1. Dining option names that trigger a print (case-insensitive)
-//    Leave empty [] if you only want to filter by item names below.
-const HOUSE_PICKUP_DINING_OPTIONS = ['House Pickup', 'Warm Pickup'];
-
-// 2. Specific item names/keywords that should print at your mom's house (case-insensitive)
-//    Any item NOT matching this list (like drinks or register-only items) will be ignored.
-//    Leave empty [] if you want ALL items to print whenever the Dining Option matches.
-const HOUSE_BAKE_ITEMS = [
-    'Cookie',
-    'Box',
-    'Dozen',
-    'Warm'
-];
 
 app.post('/api/webhooks/square', async (req, res) => {
     res.status(200).send('OK');
@@ -1142,6 +1128,8 @@ app.post('/api/webhooks/square', async (req, res) => {
         }
 
         const payment = event.data?.object?.payment;
+        console.log(`💳 Payment status: ${payment?.status} | Order ID: ${payment?.order_id}`);
+
         if (!payment || payment.status !== 'COMPLETED' || !payment.order_id) {
             return;
         }
@@ -1159,32 +1147,19 @@ app.post('/api/webhooks/square', async (req, res) => {
             return;
         }
 
-        // Check Dining Option (Square for Restaurants stores this on ticketName or fulfillment notes)
-        const orderDiningText = [
-            order.ticketName,
-            ...(order.fulfillments || []).map(f => f.pickupDetails?.note || f.type)
-        ].filter(Boolean).join(' ').toLowerCase();
+        // Untracked "Trailer" orders close immediately (COMPLETED).
+        // Tracked "Pickup" orders stay OPEN with an active fulfillment.
+        const hasActiveFulfillment = (order.fulfillments || []).some(
+            f => f.state === 'PROPOSED' || f.state === 'RESERVED'
+        );
+        const shouldPrint = order.state === 'OPEN' && hasActiveFulfillment;
 
-        const matchesDiningOption = HOUSE_PICKUP_DINING_OPTIONS.length > 0 &&
-            HOUSE_PICKUP_DINING_OPTIONS.some(opt => orderDiningText.includes(opt.toLowerCase()));
+        console.log(`🍽️ Order state: ${order.state} | Active fulfillment: ${hasActiveFulfillment} | Print? ${shouldPrint}`);
 
-        // Filter line items to only include house-baked items (if HOUSE_BAKE_ITEMS is configured)
-        const itemsToPrint = order.lineItems.filter(item => {
-            if (HOUSE_BAKE_ITEMS.length === 0) return true;
-            const itemName = (item.name || '').toLowerCase();
-            return HOUSE_BAKE_ITEMS.some(keyword => itemName.includes(keyword.toLowerCase()));
-        });
-
-        console.log(`🍽️ Dining text: "${orderDiningText}" | Dining match: ${matchesDiningOption} | Bake items found: ${itemsToPrint.length}`);
-
-        // Skip if neither the dining option matched nor any bake items were found
-        if (!matchesDiningOption && itemsToPrint.length === 0) {
-            console.log(`⏭️ Skipping order ${orderId}: register-only items / not a House Pickup`);
+        if (!shouldPrint) {
+            console.log(`⏭️ Skipping order ${orderId}: untracked Trailer/register sale`);
             return;
         }
-
-        // If dining option matched but HOUSE_BAKE_ITEMS filtered everything out, fall back to all items
-        const finalLineItems = itemsToPrint.length > 0 ? itemsToPrint : order.lineItems;
 
         // Look up customer name & phone
         let recipient = { displayName: 'WALK-UP POS ORDER' };
@@ -1206,7 +1181,7 @@ app.post('/api/webhooks/square', async (req, res) => {
             }
         }
 
-        const ticketItems = finalLineItems.map(item => {
+        const ticketItems = order.lineItems.map(item => {
             const label = item.variationName && item.variationName !== 'Regular'
                 ? `${item.name} (${item.variationName})`
                 : item.name;
@@ -1249,7 +1224,7 @@ app.post('/api/webhooks/square', async (req, res) => {
             paymentIds: []
         });
 
-        console.log(`🍪 Sent POS order ${orderId} to home printer as bake ticket ${bakeTicket.id} (${ticketItems.length} item(s))`);
+        console.log(`🍪 Sent POS order ${orderId} to home printer as bake ticket ${bakeTicket.id} (Recipient: ${recipient.displayName})`);
     } catch (error) {
         console.error('❌ Square webhook error:', error.message, error.errors || '');
     }
