@@ -1324,14 +1324,10 @@ app.post('/api/terminal/pair', async (req, res) => {
 // 2. ONE-TIME HELPER: Check your paired Terminal's deviceId
 app.get('/api/terminal/devices', async (req, res) => {
     try {
-        const { result } = await squareClient.devicesApi.listDeviceCodes(
-            undefined,
-            process.env.SQUARE_LOCATION_ID,
-            'TERMINAL_API'
-        );
+        const { result } = await squareClient.devicesApi.listDeviceCodes();
         res.json(result.deviceCodes || []);
     } catch (error) {
-        res.status(500).json({ error: error.message });
+        res.status(500).json({ error: error.message, details: error.errors || [] });
     }
 });
 
