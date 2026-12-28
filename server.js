@@ -1116,6 +1116,20 @@ app.post('/api/process-payment', async (req, res) => {
 // ==========================================
 const processedPosOrders = new Set();
 
+// 1. Dining option names that trigger a print (case-insensitive)
+//    Leave empty [] if you only want to filter by item names below.
+const HOUSE_PICKUP_DINING_OPTIONS = ['House Pickup', 'Warm Pickup'];
+
+// 2. Specific item names/keywords that should print at your mom's house (case-insensitive)
+//    Any item NOT matching this list (like drinks or register-only items) will be ignored.
+//    Leave empty [] if you want ALL items to print whenever the Dining Option matches.
+const HOUSE_BAKE_ITEMS = [
+    'Cookie',
+    'Box',
+    'Dozen',
+    'Warm'
+];
+
 app.post('/api/webhooks/square', async (req, res) => {
     res.status(200).send('OK');
 
@@ -1124,40 +1138,55 @@ app.post('/api/webhooks/square', async (req, res) => {
         console.log(`🔔 Webhook received: ${event.type}`);
 
         if (event.type !== 'payment.updated' && event.type !== 'payment.created') {
-            console.log(`⏭️ Ignoring event type: ${event.type}`);
             return;
         }
 
         const payment = event.data?.object?.payment;
-        console.log(`💳 Payment status: ${payment?.status} | Order ID: ${payment?.order_id}`);
-
         if (!payment || payment.status !== 'COMPLETED' || !payment.order_id) {
-            console.log('⏭️ Skipping: payment not COMPLETED or missing order_id');
             return;
         }
 
         const orderId = payment.order_id;
-        if (processedPosOrders.has(orderId)) {
-            console.log(`⏭️ Skipping: already processed order ${orderId}`);
-            return;
-        }
+        if (processedPosOrders.has(orderId)) return;
         processedPosOrders.add(orderId);
 
         const { result: { order } } = await squareClient.ordersApi.retrieveOrder(orderId);
-        if (!order || !order.lineItems || order.lineItems.length === 0) {
-            console.log(`⏭️ Skipping: order ${orderId} has no line items`);
-            return;
-        }
+        if (!order || !order.lineItems || order.lineItems.length === 0) return;
 
         const squareProduct = payment.application_details?.square_product;
-        console.log(`📱 Square product: ${squareProduct}`);
-
         if (!['SQUARE_POS', 'RESTAURANTS'].includes(squareProduct) || order.referenceId === 'POS_BAKE_TICKET') {
             console.log(`⏭️ Skipping: not an in-person POS order (${squareProduct})`);
             return;
         }
 
-        // Look up customer name & phone so Square can text them when marked Ready
+        // Check Dining Option (Square for Restaurants stores this on ticketName or fulfillment notes)
+        const orderDiningText = [
+            order.ticketName,
+            ...(order.fulfillments || []).map(f => f.pickupDetails?.note || f.type)
+        ].filter(Boolean).join(' ').toLowerCase();
+
+        const matchesDiningOption = HOUSE_PICKUP_DINING_OPTIONS.length > 0 &&
+            HOUSE_PICKUP_DINING_OPTIONS.some(opt => orderDiningText.includes(opt.toLowerCase()));
+
+        // Filter line items to only include house-baked items (if HOUSE_BAKE_ITEMS is configured)
+        const itemsToPrint = order.lineItems.filter(item => {
+            if (HOUSE_BAKE_ITEMS.length === 0) return true;
+            const itemName = (item.name || '').toLowerCase();
+            return HOUSE_BAKE_ITEMS.some(keyword => itemName.includes(keyword.toLowerCase()));
+        });
+
+        console.log(`🍽️ Dining text: "${orderDiningText}" | Dining match: ${matchesDiningOption} | Bake items found: ${itemsToPrint.length}`);
+
+        // Skip if neither the dining option matched nor any bake items were found
+        if (!matchesDiningOption && itemsToPrint.length === 0) {
+            console.log(`⏭️ Skipping order ${orderId}: register-only items / not a House Pickup`);
+            return;
+        }
+
+        // If dining option matched but HOUSE_BAKE_ITEMS filtered everything out, fall back to all items
+        const finalLineItems = itemsToPrint.length > 0 ? itemsToPrint : order.lineItems;
+
+        // Look up customer name & phone
         let recipient = { displayName: 'WALK-UP POS ORDER' };
         const customerId = order.customerId || payment.customer_id;
 
@@ -1177,7 +1206,7 @@ app.post('/api/webhooks/square', async (req, res) => {
             }
         }
 
-        const ticketItems = order.lineItems.map(item => {
+        const ticketItems = finalLineItems.map(item => {
             const label = item.variationName && item.variationName !== 'Regular'
                 ? `${item.name} (${item.variationName})`
                 : item.name;
@@ -1220,7 +1249,7 @@ app.post('/api/webhooks/square', async (req, res) => {
             paymentIds: []
         });
 
-        console.log(`🍪 Sent POS order ${orderId} to home printer as bake ticket ${bakeTicket.id} (Recipient: ${recipient.displayName})`);
+        console.log(`🍪 Sent POS order ${orderId} to home printer as bake ticket ${bakeTicket.id} (${ticketItems.length} item(s))`);
     } catch (error) {
         console.error('❌ Square webhook error:', error.message, error.errors || '');
     }
