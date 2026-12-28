@@ -6,7 +6,7 @@ const express = require('express');
 const cors = require('cors');
 
 const { Client, Environment } = require('square/legacy');
-const moment = require('moment-timezone'); // ← ADD THIS LINE
+const moment = require('moment-timezone');
 const app = express();
 app.use(cors());
 app.use(express.json());
@@ -32,6 +32,7 @@ const squareClient = new Client({
     },
     environment: process.env.SQUARE_ENVIRONMENT === 'sandbox' ? Environment.Sandbox : Environment.Production,
 });
+
 // Helper 1: The Rolling 15-Minute Checker
 function canBookSlot(candidateTime, ordersBySlot, maxOrdersPerWindow = 2) {
     const w1_0 = candidateTime.clone().toISOString();
@@ -72,7 +73,7 @@ async function buildSharedTimeline(squareClient, locationId, businessHours, loca
     });
 
     const ordersBySlot = {};
-	ordersBySlot._auditLog = [];
+    ordersBySlot._auditLog = [];
     if (!ordersResult.result.orders) return ordersBySlot;
 
     ordersResult.result.orders.forEach(order => {
@@ -83,7 +84,7 @@ async function buildSharedTimeline(squareClient, locationId, businessHours, loca
             time.minute(roundedMinute).second(0).millisecond(0);
             const slotKey = time.clone().utc().toISOString();
             ordersBySlot[slotKey] = (ordersBySlot[slotKey] || 0) + 1;
-	ordersBySlot._auditLog.push(`[SCHEDULED] Order ${order.id.substring(0,6)} -> Slot: ${time.format('ddd M/D h:mm A')}`);
+            ordersBySlot._auditLog.push(`[SCHEDULED] Order ${order.id.substring(0,6)} -> Slot: ${time.format('ddd M/D h:mm A')}`);
         }
     });
 
@@ -130,11 +131,12 @@ async function buildSharedTimeline(squareClient, locationId, businessHours, loca
 
         const slotKey = candidateTime.clone().utc().toISOString();
         ordersBySlot[slotKey] = (ordersBySlot[slotKey] || 0) + 1;
-	ordersBySlot._auditLog.push(`[ASAP] Order ${order.id.substring(0,6)} (Placed: ${orderCreatedAt.format('ddd M/D h:mm A')}) -> Slot: ${candidateTime.format('ddd M/D h:mm A')}`);
+        ordersBySlot._auditLog.push(`[ASAP] Order ${order.id.substring(0,6)} (Placed: ${orderCreatedAt.format('ddd M/D h:mm A')}) -> Slot: ${candidateTime.format('ddd M/D h:mm A')}`);
     });
 
     return ordersBySlot;
 }
+
 // INVENTORY ENDPOINT
 app.get('/api/inventory', async (req, res) => {
     try {
@@ -162,183 +164,133 @@ app.get('/api/inventory', async (req, res) => {
                 }
                 
                 if (obj.type === 'MODIFIER_LIST' && obj.modifierListData) {
-    const options = (obj.modifierListData.modifiers || [])
-        .filter(mod => {
-            // Filter out modifiers that are explicitly marked as absent at this location
-            const modifierData = mod.modifierData;
-            
-            // Check if modifier is present at the current location
-            const absentAtLocations = mod.absentAtLocationIds || [];
-            const isAbsent = absentAtLocations.includes(process.env.SQUARE_LOCATION_ID);
-            
-            // Only include modifiers that are NOT absent
-            return !isAbsent;
-        })
-        .map(mod => {
-            const modifierData = mod.modifierData;
-            
-            const allowsQuantity = modifierData.quantityEnabled === true;
-            
-            return {
-                id: mod.id,
-                name: modifierData.name,
-                price: modifierData.priceMoney ? Number(modifierData.priceMoney.amount) / 100 : 0,
-                allowsQuantity: allowsQuantity
-            };
-        });
+                    const options = (obj.modifierListData.modifiers || [])
+                        .filter(mod => {
+                            const absentAtLocations = mod.absentAtLocationIds || [];
+                            const isAbsent = absentAtLocations.includes(process.env.SQUARE_LOCATION_ID);
+                            return !isAbsent;
+                        })
+                        .map(mod => {
+                            const modifierData = mod.modifierData;
+                            const allowsQuantity = modifierData.quantityEnabled === true;
+                            
+                            return {
+                                id: mod.id,
+                                name: modifierData.name,
+                                price: modifierData.priceMoney ? Number(modifierData.priceMoney.amount) / 100 : 0,
+                                allowsQuantity: allowsQuantity
+                            };
+                        });
 
-    modifierGroupMap[obj.id] = {
-        id: obj.id,
-        name: obj.modifierListData.name,
-        modifiers: options,
-        selectionType: obj.modifierListData.selectionType || 'MULTIPLE'
-    };
-}
-            });
-        }
-        let inventoryMap = {};
-try {
-    console.log('🔍 Fetching inventory for location:', process.env.SQUARE_LOCATION_ID);
-    
-    const inventoryResult = await squareClient.inventoryApi.batchRetrieveInventoryCounts({
-        locationIds: [process.env.SQUARE_LOCATION_ID]
-    });
-    
-    console.log('📦 Raw inventory response:', JSON.stringify(inventoryResult.result, null, 2));
-    
-    if (inventoryResult.result.counts) {
-        console.log(`📦 Total inventory count records: ${inventoryResult.result.counts.length}`);
-        
-        inventoryResult.result.counts.forEach(count => {
-            console.log(`\n🏷️  Catalog Object ID: ${count.catalogObjectId}`);
-            console.log(`   Quantity: ${count.quantity}`);
-            console.log(`   State: ${count.state}`);
-            console.log(`   Location: ${count.locationId}`);
-            
-            // Store inventory by catalog object ID
-            // If multiple records exist for same ID, keep the one with highest quantity
-            if (!inventoryMap[count.catalogObjectId]) {
-                inventoryMap[count.catalogObjectId] = {
-                    quantity: Number(count.quantity) || 0,
-                    state: count.state
-                };
-            } else {
-                // If we already have this ID, take the higher quantity
-                const newQty = Number(count.quantity) || 0;
-                if (newQty > inventoryMap[count.catalogObjectId].quantity) {
-                    inventoryMap[count.catalogObjectId] = {
-                        quantity: newQty,
-                        state: count.state
+                    modifierGroupMap[obj.id] = {
+                        id: obj.id,
+                        name: obj.modifierListData.name,
+                        modifiers: options,
+                        selectionType: obj.modifierListData.selectionType || 'MULTIPLE'
                     };
                 }
-            }
-        });
-        
-        console.log('\n📊 Final Inventory Map:');
-        Object.keys(inventoryMap).forEach(id => {
-            console.log(`   ${id}: ${inventoryMap[id].quantity} (${inventoryMap[id].state})`);
-        });
-    } else {
-        console.log('⚠️  No inventory counts returned from Square');
-    }
-    
-    console.log(`\n✅ Processed inventory for ${Object.keys(inventoryMap).length} items`);
-} catch (invError) {
-    console.warn('⚠️ Could not fetch inventory counts:', invError.message);
-    console.error(invError);
-}
-        console.log('🔑 Inventory Map Keys:', Object.keys(inventoryMap));
-console.log('📋 Full Inventory Map:', JSON.stringify(inventoryMap, null, 2));
-
-const formattedItems = result.objects.filter(obj => obj.type === 'ITEM').map(item => {
-    const itemData = item.itemData;
-    
-    // Map ALL variations for this item
-    const variations = (itemData.variations || []).map(variation => {
-        const variationData = variation.itemVariationData;
-        
-        // Get inventory for this specific variation
-        let inventory = inventoryMap[variation.id];
-        if (!inventory) {
-            inventory = inventoryMap[item.id];
+            });
         }
-        
-        const trackInventoryFlag = variationData.trackInventory === true;
-        const hasInventoryData = !!inventory;
-        const isStockManaged = hasInventoryData || trackInventoryFlag;
-        
-        let stockQuantity = null;
-        if (inventory) {
-            stockQuantity = inventory.quantity;
-        } else if (isStockManaged) {
-            stockQuantity = 0;
-        }
-        
-        return {
-            id: variation.id,
-            name: variationData.name,
-            price: variationData.priceMoney ? Number(variationData.priceMoney.amount) / 100 : 0,
-            sku: variationData.sku || null,
-            stockQuantity: stockQuantity,
-            isStockManaged: isStockManaged
-        };
-    });
-    
-    // Use first variation as default for backward compatibility
-    const defaultVariation = variations[0] || { price: 0, stockQuantity: null, isStockManaged: false };
-    
-    const imageId = itemData.imageIds ? itemData.imageIds[0] : null;
-    const imageUrl = imageId ? imageMap[imageId] : null; 
 
-console.log(`📸 Item: ${itemData.name}`);
-console.log(`   Image ID: ${imageId}`);
-console.log(`   Image URL: ${imageUrl}`);
-    
-    const linkedGroups = (itemData.modifierListInfo || [])
-        .map(info => {
-            const baseGroup = modifierGroupMap[info.modifierListId];
-            if (!baseGroup) return null;
+        let inventoryMap = {};
+        try {
+            console.log('🔍 Fetching inventory for location:', process.env.SQUARE_LOCATION_ID);
             
-            return {
-                id: baseGroup.id,
-                name: baseGroup.name,
-                modifiers: baseGroup.modifiers,
-                selectionType: (info.selectionType || baseGroup.selectionType) === 'SINGLE' ? 'single' : 'multiple',
-                minSelections: info.minSelectedModifiers !== undefined ? info.minSelectedModifiers : null,
-                maxSelections: info.maxSelectedModifiers !== undefined ? info.maxSelectedModifiers : null
-            };
-        })
-        .filter(Boolean);
-
-    const isFeaturedCookie = (itemData.categories || []).some(cat => categoryMap[cat.id] === "Featured") || 
-                             (categoryMap[itemData.categoryId] === "Featured");
-
-    return {
-        id: item.id,
-        name: itemData.name,
-        category: (itemData.categoryId || itemData.categories?.[0]?.id) ? (categoryMap[itemData.categoryId || itemData.categories?.[0]?.id] || "Other Cookies") : "Other Cookies",
-        subtitle: itemData.description || "Freshly baked",
-        price: defaultVariation.price,  // ✅ Use default variation price
-        imagePath: imageUrl,
-        description: itemData.description || "",
-        modifierGroups: linkedGroups.length > 0 ? linkedGroups : null,
-        isFeatured: isFeaturedCookie,
-        stockQuantity: defaultVariation.stockQuantity,  // ✅ Use default variation stock
-        isStockManaged: defaultVariation.isStockManaged,  // ✅ Use default variation stock tracking
-        variations: variations  // ✅ NEW: All size/type options
-    };
-});
-        
-        console.log(`✅ Fetched ${formattedItems.length} items from Square`);
-        formattedItems.forEach(item => {
-            if (item.isStockManaged) {
-                console.log(`  📊 ${item.name}: ${item.stockQuantity !== null ? item.stockQuantity + ' in stock' : 'No stock data'}`);
-            }
-            if (item.modifierGroups) {
-                item.modifierGroups.forEach(group => {
-                    console.log(`     - ${group.name}: ${group.selectionType} (min: ${group.minSelections}, max: ${group.maxSelections})`);
+            const inventoryResult = await squareClient.inventoryApi.batchRetrieveInventoryCounts({
+                locationIds: [process.env.SQUARE_LOCATION_ID]
+            });
+            
+            if (inventoryResult.result.counts) {
+                inventoryResult.result.counts.forEach(count => {
+                    if (!inventoryMap[count.catalogObjectId]) {
+                        inventoryMap[count.catalogObjectId] = {
+                            quantity: Number(count.quantity) || 0,
+                            state: count.state
+                        };
+                    } else {
+                        const newQty = Number(count.quantity) || 0;
+                        if (newQty > inventoryMap[count.catalogObjectId].quantity) {
+                            inventoryMap[count.catalogObjectId] = {
+                                quantity: newQty,
+                                state: count.state
+                            };
+                        }
+                    }
                 });
             }
+        } catch (invError) {
+            console.warn('⚠️ Could not fetch inventory counts:', invError.message);
+        }
+
+        const formattedItems = result.objects.filter(obj => obj.type === 'ITEM').map(item => {
+            const itemData = item.itemData;
+            
+            const variations = (itemData.variations || []).map(variation => {
+                const variationData = variation.itemVariationData;
+                
+                let inventory = inventoryMap[variation.id];
+                if (!inventory) {
+                    inventory = inventoryMap[item.id];
+                }
+                
+                const trackInventoryFlag = variationData.trackInventory === true;
+                const hasInventoryData = !!inventory;
+                const isStockManaged = hasInventoryData || trackInventoryFlag;
+                
+                let stockQuantity = null;
+                if (inventory) {
+                    stockQuantity = inventory.quantity;
+                } else if (isStockManaged) {
+                    stockQuantity = 0;
+                }
+                
+                return {
+                    id: variation.id,
+                    name: variationData.name,
+                    price: variationData.priceMoney ? Number(variationData.priceMoney.amount) / 100 : 0,
+                    sku: variationData.sku || null,
+                    stockQuantity: stockQuantity,
+                    isStockManaged: isStockManaged
+                };
+            });
+            
+            const defaultVariation = variations[0] || { price: 0, stockQuantity: null, isStockManaged: false };
+            const imageId = itemData.imageIds ? itemData.imageIds[0] : null;
+            const imageUrl = imageId ? imageMap[imageId] : null; 
+            
+            const linkedGroups = (itemData.modifierListInfo || [])
+                .map(info => {
+                    const baseGroup = modifierGroupMap[info.modifierListId];
+                    if (!baseGroup) return null;
+                    
+                    return {
+                        id: baseGroup.id,
+                        name: baseGroup.name,
+                        modifiers: baseGroup.modifiers,
+                        selectionType: (info.selectionType || baseGroup.selectionType) === 'SINGLE' ? 'single' : 'multiple',
+                        minSelections: info.minSelectedModifiers !== undefined ? info.minSelectedModifiers : null,
+                        maxSelections: info.maxSelectedModifiers !== undefined ? info.maxSelectedModifiers : null
+                    };
+                })
+                .filter(Boolean);
+
+            const isFeaturedCookie = (itemData.categories || []).some(cat => categoryMap[cat.id] === "Featured") || 
+                                     (categoryMap[itemData.categoryId] === "Featured");
+
+            return {
+                id: item.id,
+                name: itemData.name,
+                category: (itemData.categoryId || itemData.categories?.[0]?.id) ? (categoryMap[itemData.categoryId || itemData.categories?.[0]?.id] || "Other Cookies") : "Other Cookies",
+                subtitle: itemData.description || "Freshly baked",
+                price: defaultVariation.price,
+                imagePath: imageUrl,
+                description: itemData.description || "",
+                modifierGroups: linkedGroups.length > 0 ? linkedGroups : null,
+                isFeatured: isFeaturedCookie,
+                stockQuantity: defaultVariation.stockQuantity,
+                isStockManaged: defaultVariation.isStockManaged,
+                variations: variations
+            };
         });
         
         res.json(formattedItems);
@@ -366,7 +318,6 @@ app.post('/api/customer', async (req, res) => {
         
         if (searchResult.result.customers && searchResult.result.customers.length > 0) {
             const existingCustomer = searchResult.result.customers[0];
-            console.log('Found existing customer:', existingCustomer.id);
             return res.json({ 
                 customerId: existingCustomer.id,
                 isNew: false 
@@ -380,7 +331,6 @@ app.post('/api/customer', async (req, res) => {
             phoneNumber: phone
         });
         
-        console.log('Created new customer:', createResult.result.customer.id);
         res.json({ 
             customerId: createResult.result.customer.id,
             isNew: true 
@@ -394,6 +344,7 @@ app.post('/api/customer', async (req, res) => {
         });
     }
 });
+
 // DISCOUNT CODE VALIDATION ENDPOINT
 app.post('/api/validate-discount', async (req, res) => {
     try {
@@ -403,9 +354,6 @@ app.post('/api/validate-discount', async (req, res) => {
             return res.status(400).json({ error: 'Missing required fields' });
         }
 
-        console.log(`🏷️  Validating discount code: ${discountCode} for order amount: $${orderAmount}`);
-
-        // Search for the discount in Square's catalog
         const { result } = await squareClient.catalogApi.searchCatalogObjects({
             objectTypes: ['DISCOUNT'],
             query: {
@@ -415,26 +363,17 @@ app.post('/api/validate-discount', async (req, res) => {
             }
         });
 
-        // Check if discount was found
         if (!result.objects || result.objects.length === 0) {
-            console.log(`❌ Discount code "${discountCode}" not found`);
             return res.status(404).json({ error: 'Discount code not found' });
         }
 
         const discount = result.objects[0];
         const discountData = discount.discountData;
 
-        console.log(`✅ Found discount: ${discountData.name}, Type: ${discountData.discountType}`);
-
-        // Handle different discount types
         if (discountData.discountType === 'FIXED_AMOUNT') {
-            // Fixed amount discount (e.g., $5 off)
             const discountAmountMoney = discountData.amountMoney;
-            const discountAmount = Number(discountAmountMoney.amount) / 100; // Convert from cents
-
-            const finalDiscount = Math.min(discountAmount, orderAmount); // Don't exceed order total
-
-            console.log(`💰 Fixed amount discount: $${discountAmount} (applied: $${finalDiscount})`);
+            const discountAmount = Number(discountAmountMoney.amount) / 100;
+            const finalDiscount = Math.min(discountAmount, orderAmount);
 
             return res.json({
                 valid: true,
@@ -443,11 +382,8 @@ app.post('/api/validate-discount', async (req, res) => {
                 discountValue: discountAmount
             });
         } else if (discountData.discountType === 'FIXED_PERCENTAGE') {
-            // Percentage discount (e.g., 20% off)
             const percentage = parseFloat(discountData.percentage);
             const discountAmount = (orderAmount * percentage) / 100;
-
-            console.log(`📊 Percentage discount: ${percentage}% (amount: $${discountAmount.toFixed(2)})`);
 
             return res.json({
                 valid: true,
@@ -456,7 +392,6 @@ app.post('/api/validate-discount', async (req, res) => {
                 discountPercentage: percentage
             });
         } else {
-            console.log(`⚠️  Unsupported discount type: ${discountData.discountType}`);
             return res.status(400).json({ error: 'Unsupported discount type' });
         }
     } catch (error) {
@@ -502,33 +437,30 @@ app.get('/api/orders/active', async (req, res) => {
 
         const orders = (result.orders || [])
             .filter(order => {
-                // 1. Check if it has fulfillments at all
                 if (!order.fulfillments || order.fulfillments.length === 0) return false;
-                
-                // 2. Make sure the fulfillment hasn't already been completed/canceled on the POS
                 return order.fulfillments.some(f => f.state !== 'COMPLETED' && f.state !== 'CANCELED');
             })
             .map(order => ({
-            id: order.id,
-            locationId: order.locationId,
-            createdAt: order.createdAt,
-            updatedAt: order.updatedAt,
-            state: order.state,
-            totalMoney: {
-                amount: Number(order.totalMoney.amount), // ← Convert BigInt to Number
-                currency: order.totalMoney.currency
-            },
-            lineItems: order.lineItems?.map(item => ({
-                uid: item.uid,
-                name: item.name,
-                quantity: item.quantity,
-                basePriceMoney: item.basePriceMoney ? {
-                    amount: Number(item.basePriceMoney.amount), // ← Convert BigInt
-                    currency: item.basePriceMoney.currency
-                } : null
-            })),
-            fulfillments: order.fulfillments
-        }));
+                id: order.id,
+                locationId: order.locationId,
+                createdAt: order.createdAt,
+                updatedAt: order.updatedAt,
+                state: order.state,
+                totalMoney: {
+                    amount: Number(order.totalMoney.amount),
+                    currency: order.totalMoney.currency
+                },
+                lineItems: order.lineItems?.map(item => ({
+                    uid: item.uid,
+                    name: item.name,
+                    quantity: item.quantity,
+                    basePriceMoney: item.basePriceMoney ? {
+                        amount: Number(item.basePriceMoney.amount),
+                        currency: item.basePriceMoney.currency
+                    } : null
+                })),
+                fulfillments: order.fulfillments
+            }));
 
         res.json(orders);
     } catch (error) {
@@ -647,8 +579,6 @@ app.get('/api/available-pickup-times', async (req, res) => {
             const dayPeriods = businessHours.filter(period => period.dayOfWeek === dayOfWeek);
             
             if (dayPeriods.length > 0) {
-                let foundValidSlot = false;
-                
                 for (const period of dayPeriods) {
                     const [startHour, startMin] = period.startLocalTime.split(':').map(Number);
                     const [endHour, endMin] = period.endLocalTime.split(':').map(Number);
@@ -656,7 +586,6 @@ app.get('/api/available-pickup-times', async (req, res) => {
                     const endMinutes = endHour * 60 + endMin;
                     
                     if (currentMinutes >= startMinutes && currentMinutes < endMinutes) {
-                        // THE FIX: Ensure we are at least 35 minutes past opening time
                         const minutesSinceOpening = currentMinutes - startMinutes;
                         
                         if (minutesSinceOpening >= minPrepTimeMinutes) {
@@ -665,7 +594,6 @@ app.get('/api/available-pickup-times', async (req, res) => {
                             if (remainder === 0 && canBookSlot(currentSlot, ordersBySlot, maxOrdersPerWindow)) {
                                 availableSlots.push({ time: currentSlot.toISOString() });
                             }
-                            foundValidSlot = true;
                             break;
                         }
                     }
@@ -710,7 +638,7 @@ app.get('/api/debug-timeline', async (req, res) => {
             minPrepTimeMinutes, 
             maxOrdersPerWindow
         );
-	const auditLog = ordersBySlot._auditLog || [];
+        const auditLog = ordersBySlot._auditLog || [];
         delete ordersBySlot._auditLog;
         
         const futureDate = moment().add(7, 'days').toDate();
@@ -718,10 +646,9 @@ app.get('/api/debug-timeline', async (req, res) => {
             locationIds: [process.env.SQUARE_LOCATION_ID],
             query: {
                 filter: {
-                    // 🚨 REMOVED stateFilter completely so we can see DRAFT, COMPLETED, and CANCELED orders
                     dateTimeFilter: {
                         createdAt: {
-                            startAt: moment().subtract(7, 'days').toISOString(), // 🚨 Expanded to 7 days
+                            startAt: moment().subtract(7, 'days').toISOString(),
                             endAt: futureDate.toISOString()
                         }
                     }
@@ -732,7 +659,7 @@ app.get('/api/debug-timeline', async (req, res) => {
 
         const cleanOrders = (ordersResult.result.orders || []).map(o => ({
             orderId: o.id.substring(0, 8) + '...',
-            state: o.state, // 👈 This will tell us if they are DRAFTs
+            state: o.state,
             createdAt: moment(o.createdAt).tz(locationTimezone).format('ddd M/D h:mm A'),
             scheduleType: o.fulfillments?.[0]?.pickupDetails?.scheduleType || 'UNKNOWN',
             rawPickupAt: o.fulfillments?.[0]?.pickupDetails?.pickupAt || 'NONE',
@@ -744,7 +671,7 @@ app.get('/api/debug-timeline', async (req, res) => {
         res.json({
             status: "SUCCESS",
             timelineBlocks: ordersBySlot,
-	auditLog: auditLog,
+            auditLog: auditLog,
             totalOrdersFound: cleanOrders.length,
             orderData: cleanOrders
         });
@@ -755,21 +682,16 @@ app.get('/api/debug-timeline', async (req, res) => {
     }
 });
 
-// ADD THIS DIAGNOSTIC ENDPOINT to your server.js
 app.get('/api/debug-orders', async (req, res) => {
     try {
-        console.log('🔍 DEBUGGING ALL ORDERS');
-        
         const futureDate = moment().add(7, 'days').toDate();
-        
-        // Get ALL orders (not just OPEN)
         const allOrdersResult = await squareClient.ordersApi.searchOrders({
             locationIds: [process.env.SQUARE_LOCATION_ID],
             query: {
                 filter: {
                     dateTimeFilter: {
                         createdAt: {
-                            startAt: moment().subtract(1, 'day').toISOString(), // Last 24 hours
+                            startAt: moment().subtract(1, 'day').toISOString(),
                             endAt: futureDate.toISOString()
                         }
                     }
@@ -778,18 +700,9 @@ app.get('/api/debug-orders', async (req, res) => {
             limit: 100
         });
         
-        console.log(`📦 Total orders found: ${allOrdersResult.result.orders?.length || 0}`);
-        
         const orderDetails = [];
-        
         if (allOrdersResult.result.orders) {
-            allOrdersResult.result.orders.forEach((order, idx) => {
-                console.log(`\n--- ORDER ${idx + 1} ---`);
-                console.log(`ID: ${order.id}`);
-                console.log(`State: ${order.state}`);
-                console.log(`Created: ${order.createdAt}`);
-                console.log(`Fulfillments: ${order.fulfillments?.length || 0}`);
-                
+            allOrdersResult.result.orders.forEach(order => {
                 const detail = {
                     id: order.id.substring(0, 12),
                     state: order.state,
@@ -798,37 +711,23 @@ app.get('/api/debug-orders', async (req, res) => {
                 };
                 
                 if (order.fulfillments) {
-                    order.fulfillments.forEach((f, fIdx) => {
-                        console.log(`  Fulfillment ${fIdx + 1}:`);
-                        console.log(`    Type: ${f.type}`);
-                        console.log(`    State: ${f.state}`);
-                        
+                    order.fulfillments.forEach(f => {
                         const fDetail = {
                             type: f.type,
                             state: f.state
                         };
-                        
                         if (f.pickupDetails) {
-                            console.log(`    Pickup Details:`);
-                            console.log(`      Schedule Type: ${f.pickupDetails.scheduleType}`);
-                            console.log(`      Pickup At: ${f.pickupDetails.pickupAt || 'NOT SET'}`);
-                            
                             fDetail.pickupDetails = {
                                 scheduleType: f.pickupDetails.scheduleType,
                                 pickupAt: f.pickupDetails.pickupAt
                             };
-                            
                             if (f.pickupDetails.pickupAt) {
-                                const pickupMoment = moment(f.pickupDetails.pickupAt);
-                                console.log(`      Pickup At (formatted): ${pickupMoment.format('ddd M/D h:mm A')}`);
-                                fDetail.pickupDetails.pickupAtFormatted = pickupMoment.format('ddd M/D h:mm A');
+                                fDetail.pickupDetails.pickupAtFormatted = moment(f.pickupDetails.pickupAt).format('ddd M/D h:mm A');
                             }
                         }
-                        
                         detail.fulfillments.push(fDetail);
                     });
                 }
-                
                 orderDetails.push(detail);
             });
         }
@@ -848,8 +747,6 @@ app.get('/api/debug-orders', async (req, res) => {
         res.status(500).json({ error: error.message });
     }
 });
-
-
 
 app.get('/api/calculate-immediate-pickup', async (req, res) => {
     try {
@@ -899,7 +796,6 @@ app.get('/api/calculate-immediate-pickup', async (req, res) => {
                 const endMinutes = endHour * 60 + endMin;
                 
                 if (candidateMinutes >= startMinutes && candidateMinutes < endMinutes) {
-                    // THE FIX: Ensure we are at least 35 minutes past opening time
                     const minutesSinceOpening = candidateMinutes - startMinutes;
                     if (minutesSinceOpening >= minPrepTimeMinutes) {
                         isWithinHours = true;
@@ -910,7 +806,6 @@ app.get('/api/calculate-immediate-pickup', async (req, res) => {
             
             if (isWithinHours) {
                 if (canBookSlot(candidateTime, ordersBySlot, maxOrdersPerWindow)) {
-                    console.log(`✅ FOUND ASAP SLOT: ${candidateTime.format('ddd M/D h:mm A')}`);
                     return res.json({
                         readyTime: candidateTime.toISOString(),
                         prepTimeMinutes: minPrepTimeMinutes,
@@ -936,26 +831,19 @@ app.get('/api/delivery-availability', async (req, res) => {
         const locationTimezone = 'America/Chicago';
         const now = moment().tz(locationTimezone);
         
-        // Configuration (use env vars with fallbacks)
         const deliveryEnabled = process.env.DELIVERY_ENABLED === 'true';
         const deliveryFee = parseFloat(process.env.DELIVERY_FEE) || 5.00;
         const minPrepTimeMinutes = parseInt(process.env.MIN_PREP_TIME_MINUTES) || 35;
         const deliveryMinTime = parseInt(process.env.DELIVERY_MIN_TIME) || 5;
         const deliveryMaxTime = parseInt(process.env.DELIVERY_MAX_TIME) || 15;
         
-        console.log('🚗 Checking delivery availability');
-        console.log('   Delivery enabled?', deliveryEnabled);
-        console.log('   Current time:', now.format('M/D/YYYY, h:mm:ss A'));
-        
         if (!deliveryEnabled) {
-            console.log('❌ Delivery is currently disabled');
             return res.json({
                 available: false,
                 reason: 'Delivery is not currently available'
             });
         }
         
-        // Get location and business hours
         const locationResult = await squareClient.locationsApi.retrieveLocation(
             process.env.SQUARE_LOCATION_ID
         );
@@ -964,14 +852,12 @@ app.get('/api/delivery-availability', async (req, res) => {
         const businessHours = location.businessHours?.periods || [];
         
         if (businessHours.length === 0) {
-            console.log('❌ Store is currently closed');
             return res.json({
                 available: false,
                 reason: 'Store is currently closed'
             });
         }
         
-        // Check if store is open now
         const dayOfWeek = now.format('ddd').toUpperCase();
         const currentMinutes = now.hour() * 60 + now.minute();
         
@@ -992,27 +878,17 @@ app.get('/api/delivery-availability', async (req, res) => {
         }
         
         if (!isOpen) {
-            console.log('❌ Store is not currently open');
             return res.json({
                 available: false,
                 reason: 'Store is not currently open for delivery'
             });
         }
         
-        // Calculate delivery window
-        // Start = now + prep time + min delivery time
-        // End = now + prep time + max delivery time
         const totalMinTime = minPrepTimeMinutes + deliveryMinTime;
         const totalMaxTime = minPrepTimeMinutes + deliveryMaxTime;
         
         const deliveryStart = now.clone().add(totalMinTime, 'minutes');
         const deliveryEnd = now.clone().add(totalMaxTime, 'minutes');
-        
-        console.log('✅ Delivery available');
-        console.log('   Prep time:', minPrepTimeMinutes, 'minutes');
-        console.log('   Delivery time:', deliveryMinTime, '-', deliveryMaxTime, 'minutes');
-        console.log('   Total time:', totalMinTime, '-', totalMaxTime, 'minutes');
-        console.log('   Delivery window:', deliveryStart.format('h:mm A'), '-', deliveryEnd.format('h:mm A'));
         
         res.json({
             available: true,
@@ -1039,15 +915,10 @@ app.get('/api/delivery-availability', async (req, res) => {
 // TEST: Check what fulfillment options Square provides
 app.get('/api/test-square-fulfillment', async (req, res) => {
     try {
-        console.log('🔍 Checking Square location for fulfillment settings...');
-        
         const locationResult = await squareClient.locationsApi.retrieveLocation(
             process.env.SQUARE_LOCATION_ID
         );
-        
         const location = locationResult.result.location;
-        
-        console.log('📋 Full location object:', JSON.stringify(location, null, 2));
         
         res.json({
             locationId: location.id,
@@ -1055,10 +926,8 @@ app.get('/api/test-square-fulfillment', async (req, res) => {
             capabilities: location.capabilities,
             status: location.status,
             businessHours: location.businessHours,
-            // Look for any fulfillment-related fields
             allFields: Object.keys(location)
         });
-        
     } catch (error) {
         console.error('❌ Error:', error);
         res.status(500).json({
@@ -1086,26 +955,14 @@ app.post('/api/process-payment', async (req, res) => {
             deliveryInstructions
         } = req.body;
 
-        console.log('💳 Processing payment...');
-        console.log('   Amount:', amount);
-        console.log('   Customer:', customerId);
-        console.log('   Fulfillment type:', fulfillmentType || 'pickup');
-        console.log('   Pickup:', pickupAt);
-        console.log('   Delivery address:', deliveryAddress);
-        console.log('   Discount:', discountCode || 'None');
-        console.log('   Items:', items?.length || 0);
-
         if (!nonce || amount === undefined || amount === null || !customerId || !items || items.length === 0) {
-            console.log('❌ Missing fields:', { nonce: !!nonce, amount, customerId: !!customerId, itemCount: items?.length });
             return res.status(400).json({ error: 'Missing required payment fields' });
         }
 
-        // Generate unique idempotency keys
         const { randomUUID } = require('crypto');
         const orderIdempotencyKey = randomUUID();
         const paymentIdempotencyKey = randomUUID();
 
-        // Get discount catalog ID if discount code provided
         let discountCatalogId = null;
         if (discountCode) {
             try {
@@ -1120,48 +977,32 @@ app.post('/api/process-payment', async (req, res) => {
 
                 if (discountResult.result.objects && discountResult.result.objects.length > 0) {
                     discountCatalogId = discountResult.result.objects[0].id;
-                    console.log(`🏷️  Applying discount: ${discountCode} (${discountCatalogId})`);
                 }
             } catch (discountError) {
                 console.warn('⚠️  Could not apply discount:', discountError.message);
             }
         }
 
-// Build line items from cart
-const lineItems = items.map((item, index) => {
-    console.log(`   Building line item ${index + 1}: ${item.name} x${item.quantity}`);
-    
-    // IMPORTANT: Use variationId as the main catalog object (not as a note!)
-    // Square's variations include the dough type, and Square will display it properly
-    const catalogId = item.variationId || item.catalogObjectId;
-    console.log(`   Using catalog ID: ${catalogId}${item.variationId ? ' (variation)' : ' (item)'}`);
-    
-    const lineItem = {
-        catalogObjectId: catalogId,  // ← This points to the specific variation
-        quantity: String(item.quantity)
-        // DO NOT include basePriceMoney - Square pulls price from catalog
-        // DO NOT add variation as a note - Square handles it automatically
-    };
+        const lineItems = items.map(item => {
+            const catalogId = item.variationId || item.catalogObjectId;
+            const lineItem = {
+                catalogObjectId: catalogId,
+                quantity: String(item.quantity)
+            };
 
-    // Add modifiers if present
-    if (item.modifiers && item.modifiers.length > 0) {
-        console.log(`      ↳ Adding ${item.modifiers.length} modifiers`);
-        lineItem.modifiers = item.modifiers.map(mod => ({
-            catalogObjectId: mod.id,  // ← Modifier's catalog ID
-            quantity: String(mod.quantity || 1)
-            // DO NOT include basePriceMoney for modifiers either
-        }));
-    }
+            if (item.modifiers && item.modifiers.length > 0) {
+                lineItem.modifiers = item.modifiers.map(mod => ({
+                    catalogObjectId: mod.id,
+                    quantity: String(mod.quantity || 1)
+                }));
+            }
 
-    return lineItem;
-});
-        console.log(`📦 Creating order with ${lineItems.length} line items...`);
+            return lineItem;
+        });
 
-        // Prepare fulfillment based on type
         let fulfillments = undefined;
         
         if (fulfillmentType === 'delivery') {
-            console.log('🚗 Creating delivery fulfillment');
             fulfillments = [{
                 type: 'DELIVERY',
                 state: 'PROPOSED',
@@ -1183,7 +1024,6 @@ const lineItems = items.map((item, index) => {
                 }
             }];
         } else if (pickupAt) {
-            console.log('📍 Creating pickup fulfillment');
             fulfillments = [{
                 type: 'PICKUP',
                 state: 'PROPOSED',
@@ -1197,7 +1037,6 @@ const lineItems = items.map((item, index) => {
             }];
         }
 
-        // Prepare order object
         const orderRequest = {
             idempotencyKey: orderIdempotencyKey,
             order: {
@@ -1212,26 +1051,15 @@ const lineItems = items.map((item, index) => {
             }
         };
 
-        console.log('📤 Creating order in Square...');
         const { result: orderResult } = await squareClient.ordersApi.createOrder(orderRequest);
-        console.log('✅ Order created in Square!');
-        console.log('   Order ID:', orderResult.order.id);
-        console.log('   Order total after discount:', Number(orderResult.order.totalMoney.amount) / 100);
-
-        // Check if this is a free order (100% discount)
         const orderTotal = Number(orderResult.order.totalMoney.amount);
         
         if (orderTotal === 0) {
-            console.log('🎁 Free order detected - completing order without payment');
-            
             try {
                 const payOrderResult = await squareClient.ordersApi.payOrder(orderResult.order.id, {
                     idempotencyKey: paymentIdempotencyKey,
                     orderVersion: orderResult.order.version
                 });
-                
-                console.log('✅ Free order marked as paid in Square');
-                console.log('   Order state:', payOrderResult.result.order.state);
                 
                 return res.json({
                     success: true,
@@ -1241,7 +1069,6 @@ const lineItems = items.map((item, index) => {
                     isFreeOrder: true
                 });
             } catch (payError) {
-                console.error('❌ Failed to mark free order as paid:', payError.message);
                 return res.json({
                     success: true,
                     orderId: orderResult.order.id,
@@ -1253,7 +1080,6 @@ const lineItems = items.map((item, index) => {
             }
         }
 
-        // For paid orders, create the payment
         const paymentRequest = {
             idempotencyKey: paymentIdempotencyKey,
             sourceId: nonce,
@@ -1265,10 +1091,7 @@ const lineItems = items.map((item, index) => {
             orderId: orderResult.order.id
         };
 
-        console.log('💰 Creating payment for $' + (orderTotal / 100));
         const { result: paymentResult } = await squareClient.paymentsApi.createPayment(paymentRequest);
-        console.log('✅ Payment successful!');
-        console.log('   Payment ID:', paymentResult.payment.id);
 
         res.json({
             success: true,
@@ -1279,14 +1102,7 @@ const lineItems = items.map((item, index) => {
         });
 
     } catch (error) {
-        console.error('❌ Payment processing error:');
-        console.error('   Message:', error.message);
-        console.error('   Stack:', error.stack);
-        
-        if (error.errors) {
-            console.error('   Square errors:', JSON.stringify(error.errors, null, 2));
-        }
-        
+        console.error('❌ Payment processing error:', error.message);
         res.status(500).json({ 
             error: 'Payment failed',
             details: error.message,
@@ -1294,142 +1110,84 @@ const lineItems = items.map((item, index) => {
         });
     }
 });
+
 // ==========================================
-// WALK-UP POS -> HOME PRINTER ROUTES
+// POS -> HOME AUTO-PRINTER WEBHOOK
 // ==========================================
+const processedPosOrders = new Set();
 
-// 1. ONE-TIME HELPER: Generate a Device Code to pair your business Square Terminal
-app.post('/api/terminal/pair', async (req, res) => {
+app.post('/api/webhooks/square', async (req, res) => {
+    res.status(200).send('OK');
+
     try {
-        const { randomUUID } = require('crypto');
-        const { result } = await squareClient.devicesApi.createDeviceCode({
-            idempotencyKey: randomUUID(),
-            deviceCode: {
-                name: 'Business Counter Terminal',
-                productType: 'TERMINAL_API',
-                locationId: process.env.SQUARE_LOCATION_ID
-            }
-        });
-        res.json({
-            code: result.deviceCode.code, // Type this code into the Terminal's "Sign in with Device Code" screen
-            deviceCodeId: result.deviceCode.id,
-            status: result.deviceCode.status
-        });
-    } catch (error) {
-        console.error('Terminal pair error:', error);
-        res.status(500).json({ error: error.message });
-    }
-});
+        const event = req.body;
+        if (event.type !== 'payment.updated') return;
 
-// 2. ONE-TIME HELPER: Check your paired Terminal's deviceId
-app.get('/api/terminal/devices', async (req, res) => {
-    try {
-        const { result } = await squareClient.devicesApi.listDeviceCodes();
-        res.json(result.deviceCodes || []);
-    } catch (error) {
-        res.status(500).json({ error: error.message, details: error.errors || [] });
-    }
-});
+        const payment = event.data?.object?.payment;
+        if (!payment || payment.status !== 'COMPLETED' || !payment.order_id) return;
 
-// 3. MAIN ROUTE: Place a walk-up order (Cash or Card/Tap) & auto-print at home
-app.post('/api/walkup-order', async (req, res) => {
-    try {
-        const { customerName, items, paymentMethod } = req.body; // paymentMethod: 'CARD' or 'CASH'
-        const { randomUUID } = require('crypto');
+        const orderId = payment.order_id;
+        if (processedPosOrders.has(orderId)) return;
+        processedPosOrders.add(orderId);
 
-        if (!items || items.length === 0) {
-            return res.status(400).json({ error: 'No items provided' });
+        const { result: { order } } = await squareClient.ordersApi.retrieveOrder(orderId);
+        if (!order || !order.lineItems || order.lineItems.length === 0) return;
+
+        // Skip online/app orders (they already have fulfillments) and our own bake tickets
+        if ((order.fulfillments && order.fulfillments.length > 0) || order.referenceId === 'POS_BAKE_TICKET') {
+            return;
         }
 
-        const lineItems = items.map(item => {
-            const lineItem = {
-                catalogObjectId: item.variationId || item.catalogObjectId,
-                quantity: String(item.quantity || 1)
+        const ticketItems = order.lineItems.map(item => {
+            const label = item.variationName && item.variationName !== 'Regular'
+                ? `${item.name} (${item.variationName})`
+                : item.name;
+
+            const modNotes = (item.modifiers || []).map(m => m.name).join(', ');
+            const fullNote = [modNotes, item.note].filter(Boolean).join(' | ');
+
+            return {
+                name: label,
+                quantity: item.quantity,
+                note: fullNote || undefined,
+                basePriceMoney: { amount: BigInt(0), currency: 'USD' }
             };
-            if (item.modifiers && item.modifiers.length > 0) {
-                lineItem.modifiers = item.modifiers.map(mod => ({
-                    catalogObjectId: mod.id,
-                    quantity: String(mod.quantity || 1)
-                }));
-            }
-            return lineItem;
         });
 
-        // A. Create the ASAP Pickup Order (this is what triggers your mom's auto-printer once paid)
-        const { result: orderResult } = await squareClient.ordersApi.createOrder({
+        const { randomUUID } = require('crypto');
+
+        const { result: { order: bakeTicket } } = await squareClient.ordersApi.createOrder({
             idempotencyKey: randomUUID(),
             order: {
                 locationId: process.env.SQUARE_LOCATION_ID,
-                lineItems,
+                referenceId: 'POS_BAKE_TICKET',
+                lineItems: ticketItems,
                 fulfillments: [{
                     type: 'PICKUP',
                     state: 'PROPOSED',
                     pickupDetails: {
                         scheduleType: 'ASAP',
                         prepTimeDuration: 'PT35M',
+                        note: 'IN-STORE WALK-UP ORDER (ALREADY PAID)',
                         recipient: {
-                            displayName: customerName || 'Walk-Up Customer'
+                            displayName: 'WALK-UP POS ORDER'
                         }
                     }
                 }]
             }
         });
 
-        const order = orderResult.order;
-        const orderTotal = Number(order.totalMoney.amount);
-
-        // B. Handle CASH payment (marks paid immediately -> prints at home right away)
-        if (paymentMethod === 'CASH') {
-            const { result: payResult } = await squareClient.paymentsApi.createPayment({
-                idempotencyKey: randomUUID(),
-                sourceId: 'CASH',
-                orderId: order.id,
-                locationId: process.env.SQUARE_LOCATION_ID,
-                amountMoney: { amount: BigInt(orderTotal), currency: 'USD' },
-                cashDetails: {
-                    buyerSuppliedMoney: { amount: BigInt(orderTotal), currency: 'USD' }
-                }
-            });
-
-            return res.json({
-                success: true,
-                paymentMethod: 'CASH',
-                orderId: order.id,
-                paymentId: payResult.payment.id,
-                totalDollars: orderTotal / 100
-            });
-        }
-
-        // C. Handle CARD / TAP payment (wakes up your business Terminal -> prints at home on approval)
-        if (!process.env.BUSINESS_TERMINAL_DEVICE_ID) {
-            return res.status(500).json({ error: 'BUSINESS_TERMINAL_DEVICE_ID is not set in Render' });
-        }
-
-        const { result: checkoutResult } = await squareClient.terminalApi.createTerminalCheckout({
+        await squareClient.ordersApi.payOrder(bakeTicket.id, {
             idempotencyKey: randomUUID(),
-            checkout: {
-                amountMoney: { amount: BigInt(orderTotal), currency: 'USD' },
-                orderId: order.id,
-                deviceOptions: {
-                    deviceId: process.env.BUSINESS_TERMINAL_DEVICE_ID
-                }
-            }
+            orderVersion: bakeTicket.version
         });
 
-        res.json({
-            success: true,
-            paymentMethod: 'CARD',
-            orderId: order.id,
-            checkoutId: checkoutResult.checkout.id,
-            status: checkoutResult.checkout.status,
-            totalDollars: orderTotal / 100
-        });
-
+        console.log(`🍪 Sent POS order ${orderId} to home printer as bake ticket ${bakeTicket.id}`);
     } catch (error) {
-        console.error('❌ Walk-up order error:', error);
-        res.status(500).json({ error: error.message, squareErrors: error.errors || [] });
+        console.error('❌ Square webhook error:', error.message);
     }
 });
+
 // START SERVER
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, '0.0.0.0', () => {
