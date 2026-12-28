@@ -1150,12 +1150,32 @@ app.post('/api/webhooks/square', async (req, res) => {
         }
 
         const squareProduct = payment.application_details?.square_product;
-     console.log(`📱 Square product: ${squareProduct}`);
+        console.log(`📱 Square product: ${squareProduct}`);
 
-     if (!['SQUARE_POS', 'RESTAURANTS'].includes(squareProduct) || order.referenceId === 'POS_BAKE_TICKET') {
-         console.log(`⏭️ Skipping: not an in-person SQUARE_POS order (${squareProduct})`);
-         return;
-     }
+        if (!['SQUARE_POS', 'RESTAURANTS'].includes(squareProduct) || order.referenceId === 'POS_BAKE_TICKET') {
+            console.log(`⏭️ Skipping: not an in-person POS order (${squareProduct})`);
+            return;
+        }
+
+        // Look up customer name & phone so Square can text them when marked Ready
+        let recipient = { displayName: 'WALK-UP POS ORDER' };
+        const customerId = order.customerId || payment.customer_id;
+
+        if (customerId) {
+            try {
+                const { result: { customer } } = await squareClient.customersApi.retrieveCustomer(customerId);
+                if (customer) {
+                    const fullName = [customer.givenName, customer.familyName].filter(Boolean).join(' ');
+                    recipient = {
+                        customerId: customer.id,
+                        displayName: fullName || 'WALK-UP POS ORDER',
+                        phoneNumber: customer.phoneNumber || undefined
+                    };
+                }
+            } catch (custErr) {
+                console.warn('⚠️ Could not fetch customer details:', custErr.message);
+            }
+        }
 
         const ticketItems = order.lineItems.map(item => {
             const label = item.variationName && item.variationName !== 'Regular'
@@ -1188,9 +1208,7 @@ app.post('/api/webhooks/square', async (req, res) => {
                         scheduleType: 'ASAP',
                         prepTimeDuration: 'PT35M',
                         note: 'IN-STORE WALK-UP ORDER (ALREADY PAID)',
-                        recipient: {
-                            displayName: 'WALK-UP POS ORDER'
-                        }
+                        recipient: recipient
                     }
                 }]
             }
@@ -1198,10 +1216,11 @@ app.post('/api/webhooks/square', async (req, res) => {
 
         await squareClient.ordersApi.payOrder(bakeTicket.id, {
             idempotencyKey: randomUUID(),
-            orderVersion: bakeTicket.version
+            orderVersion: bakeTicket.version,
+            paymentIds: []
         });
 
-        console.log(`🍪 Sent POS order ${orderId} to home printer as bake ticket ${bakeTicket.id}`);
+        console.log(`🍪 Sent POS order ${orderId} to home printer as bake ticket ${bakeTicket.id} (Recipient: ${recipient.displayName})`);
     } catch (error) {
         console.error('❌ Square webhook error:', error.message, error.errors || '');
     }
