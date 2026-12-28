@@ -1149,10 +1149,13 @@ app.post('/api/webhooks/square', async (req, res) => {
             return;
         }
 
-        if ((order.fulfillments && order.fulfillments.length > 0) || order.referenceId === 'POS_BAKE_TICKET') {
-            console.log(`⏭️ Skipping: order ${orderId} already has a fulfillment or is a bake ticket`);
-            return;
-        }
+        const squareProduct = payment.application_details?.square_product;
+     console.log(`📱 Square product: ${squareProduct}`);
+
+     if (squareProduct !== 'SQUARE_POS' || order.referenceId === 'POS_BAKE_TICKET') {
+         console.log(`⏭️ Skipping: not an in-person SQUARE_POS order (${squareProduct})`);
+         return;
+     }
 
         const ticketItems = order.lineItems.map(item => {
             const label = item.variationName && item.variationName !== 'Regular'
