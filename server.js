@@ -37,9 +37,57 @@ const MIN_PREP_TIME_MINUTES = 35;
 const MAX_ORDERS_PER_WINDOW = 2;
 const SLOT_INTERVAL_MINUTES = 15;
 
+// ==========================================
+// IN-MEMORY BAKE BOARD STATE
+// ==========================================
+const cookieBakeStatus = {};
+let cachedCatalogItems = [];
+let catalogCacheTimestamp = 0;
+const CATALOG_CACHE_TTL_MS = 5 * 60 * 1000;
+
+async function getCatalogCookies() {
+    const nowMs = Date.now();
+    if (cachedCatalogItems.length > 0 && (nowMs - catalogCacheTimestamp) < CATALOG_CACHE_TTL_MS) {
+        return cachedCatalogItems;
+    }
+
+    try {
+        const { result } = await squareClient.catalogApi.searchCatalogObjects({
+            objectTypes: ['ITEM']
+        });
+
+        cachedCatalogItems = (result.objects || [])
+            .filter(obj => obj.type === 'ITEM' && obj.itemData?.name)
+            .map(obj => ({
+                id: obj.id,
+                name: obj.itemData.name
+            }))
+            .sort((a, b) => a.name.localeCompare(b.name));
+
+        catalogCacheTimestamp = nowMs;
+    } catch (err) {
+        console.warn('⚠️ Could not fetch catalog items for bake board:', err.message);
+    }
+
+    return cachedCatalogItems;
+}
+
+async function getMergedCookieStatus() {
+    const items = await getCatalogCookies();
+    return items.map(item => {
+        const saved = cookieBakeStatus[item.id] || {};
+        return {
+            id: item.id,
+            name: item.name,
+            onHand: saved.onHand || 0,
+            inOven: saved.inOven || 0,
+            readyAt: saved.readyAt || null
+        };
+    });
+}
+
 // Helper 1: Exact Rolling 15-Minute Checker
 // Ensures no 15-minute window containing candidateTime already has >= maxOrdersPerWindow orders.
-// Example: 2 orders at 3:00 PM block both 3:00 PM and 3:15 PM, pushing the next slot to 3:30 PM.
 function canBookSlot(candidateTime, orderTimestamps, maxOrdersPerWindow = MAX_ORDERS_PER_WINDOW) {
     const t = candidateTime.valueOf();
     const windowMs = 15 * 60 * 1000;
@@ -236,18 +284,68 @@ function findNextAvailablePickupTime(
 }
 
 // ==========================================
-// RENDER AT-A-GLANCE STATUS DASHBOARD (/)
+// COOKIE BAKE BOARD API
+// ==========================================
+app.get('/api/cookie-status', async (req, res) => {
+    try {
+        const cookies = await getMergedCookieStatus();
+        res.json({ cookies });
+    } catch (error) {
+        console.error('❌ Error fetching cookie status:', error);
+        res.status(500).json({ error: 'Failed to load cookie status' });
+    }
+});
+
+app.post('/api/cookie-status', async (req, res) => {
+    try {
+        const { action, id, onHand, inOven, readyAt } = req.body;
+
+        if (action === 'resetAll') {
+            Object.keys(cookieBakeStatus).forEach(key => delete cookieBakeStatus[key]);
+            const cookies = await getMergedCookieStatus();
+            return res.json({ success: true, cookies });
+        }
+
+        if (!id) {
+            return res.status(400).json({ error: 'Cookie id is required' });
+        }
+
+        const current = cookieBakeStatus[id] || { onHand: 0, inOven: 0, readyAt: null };
+
+        if (action === 'outOfOven') {
+            cookieBakeStatus[id] = {
+                onHand: Math.max(0, (current.onHand || 0) + (current.inOven || 0)),
+                inOven: 0,
+                readyAt: null
+            };
+        } else {
+            cookieBakeStatus[id] = {
+                onHand: onHand !== undefined ? Math.max(0, Number(onHand) || 0) : current.onHand,
+                inOven: inOven !== undefined ? Math.max(0, Number(inOven) || 0) : current.inOven,
+                readyAt: readyAt !== undefined ? readyAt : current.readyAt
+            };
+        }
+
+        const cookies = await getMergedCookieStatus();
+        res.json({ success: true, cookies });
+    } catch (error) {
+        console.error('❌ Error updating cookie status:', error);
+        res.status(500).json({ error: 'Failed to update cookie status' });
+    }
+});
+
+// ==========================================
+// RENDER LIVE STATUS + BAKER CONTROLS (/)
 // ==========================================
 app.get('/', async (req, res) => {
     try {
         const locationResult = await squareClient.locationsApi.retrieveLocation(process.env.SQUARE_LOCATION_ID);
         const businessHours = locationResult.result.location.businessHours?.periods || [];
 
-        const { orderTimestamps, activeOrders } = await buildSharedTimeline(
-            squareClient,
-            process.env.SQUARE_LOCATION_ID,
-            businessHours
-        );
+        const [{ orderTimestamps, activeOrders }, cookies] = await Promise.all([
+            buildSharedTimeline(squareClient, process.env.SQUARE_LOCATION_ID, businessHours),
+            getMergedCookieStatus()
+        ]);
 
         const nextPickup = findNextAvailablePickupTime(businessHours, orderTimestamps);
         const now = moment().tz(LOCATION_TIMEZONE);
@@ -275,6 +373,8 @@ app.get('/', async (req, res) => {
                 </div>
             `).join('');
 
+        const safeCookiesJson = JSON.stringify(cookies).replace(/</g, '\\u003c');
+
         res.send(`<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -282,16 +382,19 @@ app.get('/', async (req, res) => {
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Cookie Runner • Live Status</title>
     <style>
+        * { box-sizing: border-box; }
         body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f8f9fa; color: #1f2937; margin: 0; padding: 20px; }
-        .container { max-width: 600px; margin: 0 auto; }
+        .container { max-width: 640px; margin: 0 auto; }
         header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
         h1 { font-size: 1.4rem; margin: 0; color: #b91c1c; }
-        .refresh-btn { background: #b91c1c; color: #fff; border: none; padding: 8px 14px; border-radius: 8px; font-weight: 600; cursor: pointer; text-decoration: none; font-size: 0.9rem; }
-        .hero { background: #fff; border-left: 5px solid #b91c1c; border-radius: 10px; padding: 18px; box-shadow: 0 2px 6px rgba(0,0,0,0.06); margin-bottom: 24px; }
-        .hero-label { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.05em; color: #6b7280; margin-bottom: 4px; }
+        .header-actions { display: flex; gap: 8px; }
+        .btn { background: #b91c1c; color: #fff; border: none; padding: 8px 14px; border-radius: 8px; font-weight: 600; cursor: pointer; text-decoration: none; font-size: 0.88rem; }
+        .btn-secondary { background: #e5e7eb; color: #1f2937; }
+        .hero { background: #fff; border-left: 5px solid #b91c1c; border-radius: 10px; padding: 18px; box-shadow: 0 2px 6px rgba(0,0,0,0.06); margin-bottom: 22px; }
+        .hero-label { font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.05em; color: #6b7280; margin-bottom: 4px; }
         .hero-time { font-size: 1.6rem; font-weight: 700; color: #111827; }
-        .hero-sub { font-size: 0.85rem; color: #6b7280; margin-top: 6px; }
-        h2 { font-size: 1.1rem; margin: 0 0 12px 0; }
+        .hero-sub { font-size: 0.84rem; color: #6b7280; margin-top: 6px; }
+        h2 { font-size: 1.1rem; margin: 24px 0 12px 0; display: flex; justify-content: space-between; align-items: center; }
         .card { background: #fff; border-radius: 10px; padding: 14px 16px; margin-bottom: 12px; box-shadow: 0 1px 4px rgba(0,0,0,0.05); }
         .card-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
         .time { font-weight: 700; color: #111827; }
@@ -301,8 +404,36 @@ app.get('/', async (req, res) => {
         .customer { font-weight: 600; margin-bottom: 6px; }
         .state { font-weight: 400; font-size: 0.85rem; color: #6b7280; }
         .items { margin: 0; padding-left: 18px; font-size: 0.92rem; color: #374151; }
-        .empty { background: #fff; border-radius: 10px; padding: 24px; text-align: center; color: #6b7280; }
-        footer { margin-top: 24px; font-size: 0.8rem; color: #9ca3af; text-align: center; }
+        .empty { background: #fff; border-radius: 10px; padding: 20px; text-align: center; color: #6b7280; font-size: 0.92rem; }
+
+        /* Cookie Summary Board */
+        .board-table { width: 100%; border-collapse: collapse; background: #fff; border-radius: 10px; overflow: hidden; box-shadow: 0 1px 4px rgba(0,0,0,0.05); }
+        .board-table th, .board-table td { padding: 10px 12px; text-align: left; border-bottom: 1px solid #f3f4f6; font-size: 0.92rem; }
+        .board-table th { background: #f9fafb; font-size: 0.76rem; text-transform: uppercase; letter-spacing: 0.04em; color: #6b7280; }
+        .board-table tr:last-child td { border-bottom: none; }
+        .pill-green { background: #dcfce7; color: #166534; font-weight: 700; padding: 2px 8px; border-radius: 999px; font-size: 0.85rem; }
+        .pill-amber { background: #fef3c7; color: #92400e; font-weight: 700; padding: 2px 8px; border-radius: 999px; font-size: 0.85rem; }
+        .muted { color: #9ca3af; }
+
+        /* Baker Controls Section */
+        .divider { border: none; border-top: 2px dashed #e5e7eb; margin: 32px 0 20px 0; }
+        .baker-card { background: #fff; border-radius: 10px; padding: 14px 16px; margin-bottom: 12px; box-shadow: 0 1px 4px rgba(0,0,0,0.05); }
+        .baker-name { font-weight: 700; font-size: 1rem; margin-bottom: 10px; color: #111827; }
+        .control-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; gap: 10px; flex-wrap: wrap; }
+        .control-label { font-size: 0.86rem; color: #4b5563; font-weight: 600; min-width: 75px; }
+        .stepper { display: flex; align-items: center; gap: 10px; }
+        .step-btn { width: 38px; height: 38px; border-radius: 8px; border: 1px solid #d1d5db; background: #f9fafb; font-size: 1.2rem; font-weight: 700; cursor: pointer; color: #111827; }
+        .step-btn:active { background: #e5e7eb; }
+        .step-val { font-size: 1.1rem; font-weight: 700; min-width: 28px; text-align: center; }
+        .timer-row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+        .timer-btn { padding: 6px 10px; border-radius: 6px; border: 1px solid #d1d5db; background: #fff; font-size: 0.82rem; font-weight: 600; cursor: pointer; color: #374151; }
+        .timer-btn:active { background: #f3f4f6; }
+        .out-btn { background: #16a34a; color: #fff; border: none; padding: 8px 12px; border-radius: 8px; font-weight: 600; font-size: 0.84rem; cursor: pointer; }
+        .out-btn:disabled { background: #d1d5db; color: #6b7280; cursor: not-allowed; }
+        .ready-tag { font-size: 0.82rem; color: #92400e; font-weight: 600; }
+        .reset-btn { background: #fff; color: #b91c1c; border: 1px solid #fca5a5; padding: 6px 12px; border-radius: 8px; font-size: 0.82rem; font-weight: 600; cursor: pointer; }
+
+        footer { margin-top: 28px; font-size: 0.8rem; color: #9ca3af; text-align: center; }
         footer a { color: #6b7280; margin: 0 8px; }
     </style>
 </head>
@@ -310,7 +441,10 @@ app.get('/', async (req, res) => {
     <div class="container">
         <header>
             <h1>Cookie Runner Status</h1>
-            <a href="/" class="refresh-btn">Refresh</a>
+            <div class="header-actions">
+                <a href="#baker-controls" class="btn btn-secondary">Baker Controls</a>
+                <a href="/" class="btn">Refresh</a>
+            </div>
         </header>
 
         <div class="hero">
@@ -319,14 +453,168 @@ app.get('/', async (req, res) => {
             <div class="hero-sub">Updated ${now.format('h:mm:ss A')} CT • Max ${MAX_ORDERS_PER_WINDOW} orders per 15-min window</div>
         </div>
 
+        <h2>Cookie Board</h2>
+        <div id="cookie-summary"></div>
+
         <h2>Active Orders (${activeOrders.length})</h2>
         ${ordersHtml}
 
+        <hr class="divider" />
+
+        <h2 id="baker-controls">
+            <span>Baker Controls</span>
+            <button class="reset-btn" onclick="resetAllCookies()">Reset All</button>
+        </h2>
+        <div id="baker-list"></div>
+
         <footer>
             <a href="/api/debug-timeline">Timeline JSON</a> •
-            <a href="/api/debug-orders">Orders JSON</a>
+            <a href="/api/debug-orders">Orders JSON</a> •
+            <a href="/api/cookie-status">Cookie JSON</a>
         </footer>
     </div>
+
+    <script>
+        let cookies = ${safeCookiesJson};
+
+        function formatReadyTime(iso) {
+            if (!iso) return '';
+            const d = new Date(iso);
+            return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+        }
+
+        function renderSummary() {
+            const container = document.getElementById('cookie-summary');
+            const active = cookies.filter(c => c.onHand > 0 || c.inOven > 0 || c.readyAt);
+
+            if (active.length === 0) {
+                container.innerHTML = '<div class="empty">No cookie counts set yet. Scroll down to Baker Controls to update.</div>';
+                return;
+            }
+
+            const rows = active.map(c => {
+                const onHandHtml = c.onHand > 0 ? '<span class="pill-green">' + c.onHand + '</span>' : '<span class="muted">0</span>';
+                const inOvenHtml = c.inOven > 0 ? '<span class="pill-amber">' + c.inOven + '</span>' : '<span class="muted">0</span>';
+                const readyHtml = c.readyAt ? formatReadyTime(c.readyAt) : '<span class="muted">-</span>';
+                return '<tr><td><strong>' + c.name + '</strong></td><td>' + onHandHtml + '</td><td>' + inOvenHtml + '</td><td>' + readyHtml + '</td></tr>';
+            }).join('');
+
+            container.innerHTML =
+                '<table class="board-table">' +
+                '<thead><tr><th>Cookie</th><th>On Hand</th><th>In Oven</th><th>Ready</th></tr></thead>' +
+                '<tbody>' + rows + '</tbody>' +
+                '</table>';
+        }
+
+        function renderBakerControls() {
+            const container = document.getElementById('baker-list');
+            if (cookies.length === 0) {
+                container.innerHTML = '<div class="empty">No catalog items found in Square.</div>';
+                return;
+            }
+
+            container.innerHTML = cookies.map(c => {
+                const readyText = c.readyAt ? 'Ready ~' + formatReadyTime(c.readyAt) : 'No timer set';
+                return (
+                    '<div class="baker-card">' +
+                        '<div class="baker-name">' + c.name + '</div>' +
+                        '<div class="control-row">' +
+                            '<span class="control-label">On Hand</span>' +
+                            '<div class="stepper">' +
+                                '<button class="step-btn" onclick="adjust(\\'' + c.id + '\\', \\'onHand\\', -1)">-</button>' +
+                                '<span class="step-val">' + c.onHand + '</span>' +
+                                '<button class="step-btn" onclick="adjust(\\'' + c.id + '\\', \\'onHand\\', 1)">+</button>' +
+                            '</div>' +
+                        '</div>' +
+                        '<div class="control-row">' +
+                            '<span class="control-label">In Oven</span>' +
+                            '<div class="stepper">' +
+                                '<button class="step-btn" onclick="adjust(\\'' + c.id + '\\', \\'inOven\\', -1)">-</button>' +
+                                '<span class="step-val">' + c.inOven + '</span>' +
+                                '<button class="step-btn" onclick="adjust(\\'' + c.id + '\\', \\'inOven\\', 1)">+</button>' +
+                            '</div>' +
+                        '</div>' +
+                        '<div class="control-row">' +
+                            '<div class="timer-row">' +
+                                '<button class="timer-btn" onclick="setTimer(\\'' + c.id + '\\', 15)">+15m</button>' +
+                                '<button class="timer-btn" onclick="setTimer(\\'' + c.id + '\\', 20)">+20m</button>' +
+                                '<button class="timer-btn" onclick="setTimer(\\'' + c.id + '\\', 30)">+30m</button>' +
+                                '<button class="timer-btn" onclick="clearTimer(\\'' + c.id + '\\')">Clear</button>' +
+                                '<span class="ready-tag">' + readyText + '</span>' +
+                            '</div>' +
+                            '<button class="out-btn" ' + (c.inOven === 0 ? 'disabled' : '') + ' onclick="outOfOven(\\'' + c.id + '\\')">Out of Oven</button>' +
+                        '</div>' +
+                    '</div>'
+                );
+            }).join('');
+        }
+
+        async function saveUpdate(payload) {
+            try {
+                const res = await fetch('/api/cookie-status', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+                const data = await res.json();
+                if (data.cookies) {
+                    cookies = data.cookies;
+                    renderSummary();
+                    renderBakerControls();
+                }
+            } catch (err) {
+                alert('Could not save update. Please try again.');
+            }
+        }
+
+        function adjust(id, field, delta) {
+            const item = cookies.find(c => c.id === id);
+            if (!item) return;
+            const nextVal = Math.max(0, (item[field] || 0) + delta);
+            item[field] = nextVal;
+            renderSummary();
+            renderBakerControls();
+            saveUpdate({ id, [field]: nextVal });
+        }
+
+        function setTimer(id, minutes) {
+            const item = cookies.find(c => c.id === id);
+            if (!item) return;
+            const readyAt = new Date(Date.now() + minutes * 60000).toISOString();
+            item.readyAt = readyAt;
+            renderSummary();
+            renderBakerControls();
+            saveUpdate({ id, readyAt });
+        }
+
+        function clearTimer(id) {
+            const item = cookies.find(c => c.id === id);
+            if (!item) return;
+            item.readyAt = null;
+            renderSummary();
+            renderBakerControls();
+            saveUpdate({ id, readyAt: null });
+        }
+
+        function outOfOven(id) {
+            const item = cookies.find(c => c.id === id);
+            if (!item || item.inOven === 0) return;
+            item.onHand += item.inOven;
+            item.inOven = 0;
+            item.readyAt = null;
+            renderSummary();
+            renderBakerControls();
+            saveUpdate({ id, action: 'outOfOven' });
+        }
+
+        function resetAllCookies() {
+            if (!confirm('Reset all On Hand and In Oven counts to 0?')) return;
+            saveUpdate({ action: 'resetAll' });
+        }
+
+        renderSummary();
+        renderBakerControls();
+    </script>
 </body>
 </html>`);
     } catch (error) {
@@ -1263,8 +1551,6 @@ app.post('/api/webhooks/square', async (req, res) => {
             return;
         }
 
-        // Untracked "Trailer" orders close immediately (COMPLETED).
-        // Tracked "Pickup" orders stay OPEN with an active fulfillment.
         const hasActiveFulfillment = (order.fulfillments || []).some(
             f => f.state === 'PROPOSED' || f.state === 'RESERVED'
         );
@@ -1277,7 +1563,6 @@ app.post('/api/webhooks/square', async (req, res) => {
             return;
         }
 
-        // Look up customer name & phone
         let recipient = { displayName: 'WALK-UP POS ORDER' };
         const customerId = order.customerId || payment.customer_id;
 
@@ -1342,7 +1627,6 @@ app.post('/api/webhooks/square', async (req, res) => {
 
         console.log(`🍪 Sent POS order ${orderId} to home printer as bake ticket ${paidTicket.id} (Recipient: ${recipient.displayName})`);
 
-        // Wait 15 seconds so the home POS prints the ticket, then auto-complete it
         const fulfillmentUid = paidTicket.fulfillments?.[0]?.uid;
         if (fulfillmentUid) {
             setTimeout(async () => {
