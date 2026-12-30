@@ -60,7 +60,7 @@ function canBookSlot(candidateTime, orderTimestamps, maxOrdersPerWindow = MAX_OR
     return true;
 }
 
-// Helper 2: Two-Pass Shared Timeline Builder
+// Helper 2: Two-Pass Shared Timeline Builder (Active/OPEN orders only)
 async function buildSharedTimeline(
     squareClient,
     locationId,
@@ -74,7 +74,7 @@ async function buildSharedTimeline(
         locationIds: [locationId],
         query: {
             filter: {
-                stateFilter: { states: ['OPEN', 'DRAFT', 'COMPLETED'] },
+                stateFilter: { states: ['OPEN'] },
                 dateTimeFilter: {
                     createdAt: {
                         startAt: moment().subtract(14, 'days').toISOString(),
@@ -89,40 +89,42 @@ async function buildSharedTimeline(
     const orderTimestamps = [];
     const auditLog = [];
     const activeOrders = [];
-    const allOrders = (ordersResult.result.orders || []).filter(
-        o => o.referenceId !== 'POS_BAKE_TICKET'
-    );
+
+    const allOrders = (ordersResult.result.orders || []).filter(o => {
+        if (o.referenceId === 'POS_BAKE_TICKET') return false;
+        const f = o.fulfillments?.[0];
+        if (!f) return false;
+        return f.state !== 'COMPLETED' && f.state !== 'CANCELED';
+    });
 
     // Pass 1: Scheduled orders
     allOrders.forEach(order => {
-        const fulfillment = order.fulfillments?.[0];
-        const pickupDetails = fulfillment?.pickupDetails;
+        const fulfillment = order.fulfillments[0];
+        const pickupDetails = fulfillment.pickupDetails;
         if (pickupDetails && pickupDetails.scheduleType === 'SCHEDULED' && pickupDetails.pickupAt) {
             const time = moment(pickupDetails.pickupAt).tz(locationTimezone);
             orderTimestamps.push(time.valueOf());
             auditLog.push(`[SCHEDULED] Order ${order.id.substring(0, 6)} -> Slot: ${time.format('ddd M/D h:mm A')}`);
 
-            if (fulfillment.state !== 'COMPLETED' && fulfillment.state !== 'CANCELED') {
-                activeOrders.push({
-                    id: order.id,
-                    customerName: pickupDetails.recipient?.displayName || 'Online Customer',
-                    scheduleType: 'SCHEDULED',
-                    pickupTime: time,
-                    state: fulfillment.state,
-                    items: (order.lineItems || []).map(i => `${i.quantity}x ${i.name}`)
-                });
-            }
+            activeOrders.push({
+                id: order.id,
+                customerName: pickupDetails.recipient?.displayName || 'Online Customer',
+                scheduleType: 'SCHEDULED',
+                pickupTime: time,
+                state: fulfillment.state,
+                items: (order.lineItems || []).map(i => `${i.quantity}x ${i.name}`)
+            });
         }
     });
 
     // Pass 2: ASAP orders (sorted chronologically, pushed in 15-min increments if blocked)
     const asapOrders = allOrders
-        .filter(o => o.fulfillments?.[0]?.pickupDetails?.scheduleType === 'ASAP')
+        .filter(o => o.fulfillments[0]?.pickupDetails?.scheduleType === 'ASAP')
         .sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
 
     asapOrders.forEach(order => {
-        const fulfillment = order.fulfillments?.[0];
-        const pickupDetails = fulfillment?.pickupDetails;
+        const fulfillment = order.fulfillments[0];
+        const pickupDetails = fulfillment.pickupDetails;
         const orderCreatedAt = moment(order.createdAt).tz(locationTimezone);
         const dayOfWeek = orderCreatedAt.format('ddd').toUpperCase();
         const createdMinutes = orderCreatedAt.hour() * 60 + orderCreatedAt.minute();
@@ -162,16 +164,14 @@ async function buildSharedTimeline(
         orderTimestamps.push(candidateTime.valueOf());
         auditLog.push(`[ASAP] Order ${order.id.substring(0, 6)} (Placed: ${orderCreatedAt.format('ddd M/D h:mm A')}) -> Slot: ${candidateTime.format('ddd M/D h:mm A')}`);
 
-        if (fulfillment.state !== 'COMPLETED' && fulfillment.state !== 'CANCELED') {
-            activeOrders.push({
-                id: order.id,
-                customerName: pickupDetails?.recipient?.displayName || 'Walk-Up / Online',
-                scheduleType: 'ASAP',
-                pickupTime: candidateTime.clone(),
-                state: fulfillment.state,
-                items: (order.lineItems || []).map(i => `${i.quantity}x ${i.name}`)
-            });
-        }
+        activeOrders.push({
+            id: order.id,
+            customerName: pickupDetails?.recipient?.displayName || 'Walk-Up / Online',
+            scheduleType: 'ASAP',
+            pickupTime: candidateTime.clone(),
+            state: fulfillment.state,
+            items: (order.lineItems || []).map(i => `${i.quantity}x ${i.name}`)
+        });
     });
 
     activeOrders.sort((a, b) => a.pickupTime.valueOf() - b.pickupTime.valueOf());
@@ -1263,6 +1263,8 @@ app.post('/api/webhooks/square', async (req, res) => {
             return;
         }
 
+        // Untracked "Trailer" orders close immediately (COMPLETED).
+        // Tracked "Pickup" orders stay OPEN with an active fulfillment.
         const hasActiveFulfillment = (order.fulfillments || []).some(
             f => f.state === 'PROPOSED' || f.state === 'RESERVED'
         );
@@ -1275,6 +1277,7 @@ app.post('/api/webhooks/square', async (req, res) => {
             return;
         }
 
+        // Look up customer name & phone
         let recipient = { displayName: 'WALK-UP POS ORDER' };
         const customerId = order.customerId || payment.customer_id;
 
@@ -1339,6 +1342,7 @@ app.post('/api/webhooks/square', async (req, res) => {
 
         console.log(`🍪 Sent POS order ${orderId} to home printer as bake ticket ${paidTicket.id} (Recipient: ${recipient.displayName})`);
 
+        // Wait 15 seconds so the home POS prints the ticket, then auto-complete it
         const fulfillmentUid = paidTicket.fulfillments?.[0]?.uid;
         if (fulfillmentUid) {
             setTimeout(async () => {
