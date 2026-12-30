@@ -11,10 +11,6 @@ const app = express();
 app.use(cors());
 app.use(express.json());
 
-app.get('/', (req, res) => {
-    res.send('Cookie Runner Backend is live and running!');
-});
-
 const token = process.env.SQUARE_ACCESS_TOKEN;
 console.log("=== SQUARE TOKEN DIAGNOSTICS ===");
 console.log("1. Token actually exists inside Render?", !!token);
@@ -33,28 +29,46 @@ const squareClient = new Client({
     environment: process.env.SQUARE_ENVIRONMENT === 'sandbox' ? Environment.Sandbox : Environment.Production,
 });
 
-// Helper 1: The Rolling 15-Minute Checker
-function canBookSlot(candidateTime, ordersBySlot, maxOrdersPerWindow = 2) {
-    const w1_0 = candidateTime.clone().toISOString();
-    const w1_1 = candidateTime.clone().add(5, 'minutes').toISOString();
-    const w1_2 = candidateTime.clone().add(10, 'minutes').toISOString();
-    const sum1 = (ordersBySlot[w1_0] || 0) + (ordersBySlot[w1_1] || 0) + (ordersBySlot[w1_2] || 0);
+// ==========================================
+// SCHEDULING HELPERS
+// ==========================================
+const LOCATION_TIMEZONE = 'America/Chicago';
+const MIN_PREP_TIME_MINUTES = 35;
+const MAX_ORDERS_PER_WINDOW = 2;
+const SLOT_INTERVAL_MINUTES = 15;
 
-    const w2_0 = candidateTime.clone().subtract(5, 'minutes').toISOString();
-    const w2_1 = candidateTime.clone().toISOString();
-    const w2_2 = candidateTime.clone().add(5, 'minutes').toISOString();
-    const sum2 = (ordersBySlot[w2_0] || 0) + (ordersBySlot[w2_1] || 0) + (ordersBySlot[w2_2] || 0);
+// Helper 1: Exact Rolling 15-Minute Checker
+// Ensures no 15-minute window containing candidateTime already has >= maxOrdersPerWindow orders.
+// Example: 2 orders at 3:00 PM block both 3:00 PM and 3:15 PM, pushing the next slot to 3:30 PM.
+function canBookSlot(candidateTime, orderTimestamps, maxOrdersPerWindow = MAX_ORDERS_PER_WINDOW) {
+    const t = candidateTime.valueOf();
+    const windowMs = 15 * 60 * 1000;
 
-    const w3_0 = candidateTime.clone().subtract(10, 'minutes').toISOString();
-    const w3_1 = candidateTime.clone().subtract(5, 'minutes').toISOString();
-    const w3_2 = candidateTime.clone().toISOString();
-    const sum3 = (ordersBySlot[w3_0] || 0) + (ordersBySlot[w3_1] || 0) + (ordersBySlot[w3_2] || 0);
+    const nearby = orderTimestamps.filter(ts => Math.abs(ts - t) <= windowMs);
+    if (nearby.length < maxOrdersPerWindow) return true;
 
-    return (sum1 < maxOrdersPerWindow) && (sum2 < maxOrdersPerWindow) && (sum3 < maxOrdersPerWindow);
+    const anchors = [t - windowMs, t, ...nearby.filter(ts => ts <= t)];
+    for (const start of anchors) {
+        const end = start + windowMs;
+        if (t >= start && t <= end) {
+            const countInWindow = nearby.filter(ts => ts >= start && ts <= end).length;
+            if (countInWindow >= maxOrdersPerWindow) {
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
-// Helper 2: The Two-Pass Shared Timeline Builder
-async function buildSharedTimeline(squareClient, locationId, businessHours, locationTimezone, minPrepTimeMinutes, maxOrdersPerWindow) {
+// Helper 2: Two-Pass Shared Timeline Builder
+async function buildSharedTimeline(
+    squareClient,
+    locationId,
+    businessHours,
+    locationTimezone = LOCATION_TIMEZONE,
+    minPrepTimeMinutes = MIN_PREP_TIME_MINUTES,
+    maxOrdersPerWindow = MAX_ORDERS_PER_WINDOW
+) {
     const futureDate = moment().add(7, 'days').toDate();
     const ordersResult = await squareClient.ordersApi.searchOrders({
         locationIds: [locationId],
@@ -72,27 +86,43 @@ async function buildSharedTimeline(squareClient, locationId, businessHours, loca
         limit: 500
     });
 
-    const ordersBySlot = {};
-    ordersBySlot._auditLog = [];
-    if (!ordersResult.result.orders) return ordersBySlot;
+    const orderTimestamps = [];
+    const auditLog = [];
+    const activeOrders = [];
+    const allOrders = (ordersResult.result.orders || []).filter(
+        o => o.referenceId !== 'POS_BAKE_TICKET'
+    );
 
-    ordersResult.result.orders.forEach(order => {
-        const pickupDetails = order.fulfillments?.[0]?.pickupDetails;
+    // Pass 1: Scheduled orders
+    allOrders.forEach(order => {
+        const fulfillment = order.fulfillments?.[0];
+        const pickupDetails = fulfillment?.pickupDetails;
         if (pickupDetails && pickupDetails.scheduleType === 'SCHEDULED' && pickupDetails.pickupAt) {
             const time = moment(pickupDetails.pickupAt).tz(locationTimezone);
-            const roundedMinute = Math.floor(time.minute() / 5) * 5;
-            time.minute(roundedMinute).second(0).millisecond(0);
-            const slotKey = time.clone().utc().toISOString();
-            ordersBySlot[slotKey] = (ordersBySlot[slotKey] || 0) + 1;
-            ordersBySlot._auditLog.push(`[SCHEDULED] Order ${order.id.substring(0,6)} -> Slot: ${time.format('ddd M/D h:mm A')}`);
+            orderTimestamps.push(time.valueOf());
+            auditLog.push(`[SCHEDULED] Order ${order.id.substring(0, 6)} -> Slot: ${time.format('ddd M/D h:mm A')}`);
+
+            if (fulfillment.state !== 'COMPLETED' && fulfillment.state !== 'CANCELED') {
+                activeOrders.push({
+                    id: order.id,
+                    customerName: pickupDetails.recipient?.displayName || 'Online Customer',
+                    scheduleType: 'SCHEDULED',
+                    pickupTime: time,
+                    state: fulfillment.state,
+                    items: (order.lineItems || []).map(i => `${i.quantity}x ${i.name}`)
+                });
+            }
         }
     });
 
-    const asapOrders = ordersResult.result.orders
+    // Pass 2: ASAP orders (sorted chronologically, pushed in 15-min increments if blocked)
+    const asapOrders = allOrders
         .filter(o => o.fulfillments?.[0]?.pickupDetails?.scheduleType === 'ASAP')
         .sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
 
     asapOrders.forEach(order => {
+        const fulfillment = order.fulfillments?.[0];
+        const pickupDetails = fulfillment?.pickupDetails;
         const orderCreatedAt = moment(order.createdAt).tz(locationTimezone);
         const dayOfWeek = orderCreatedAt.format('ddd').toUpperCase();
         const createdMinutes = orderCreatedAt.hour() * 60 + orderCreatedAt.minute();
@@ -122,20 +152,188 @@ async function buildSharedTimeline(squareClient, locationId, businessHours, loca
         }
 
         let candidateTime = baseEarliestTime.add(minPrepTimeMinutes, 'minutes');
-        const roundedMinute = Math.ceil(candidateTime.minute() / 5) * 5;
+        const roundedMinute = Math.ceil(candidateTime.minute() / SLOT_INTERVAL_MINUTES) * SLOT_INTERVAL_MINUTES;
         candidateTime.minute(roundedMinute).second(0).millisecond(0);
 
-        while (!canBookSlot(candidateTime, ordersBySlot, maxOrdersPerWindow)) {
-            candidateTime.add(5, 'minutes');
+        while (!canBookSlot(candidateTime, orderTimestamps, maxOrdersPerWindow)) {
+            candidateTime.add(SLOT_INTERVAL_MINUTES, 'minutes');
         }
 
-        const slotKey = candidateTime.clone().utc().toISOString();
-        ordersBySlot[slotKey] = (ordersBySlot[slotKey] || 0) + 1;
-        ordersBySlot._auditLog.push(`[ASAP] Order ${order.id.substring(0,6)} (Placed: ${orderCreatedAt.format('ddd M/D h:mm A')}) -> Slot: ${candidateTime.format('ddd M/D h:mm A')}`);
+        orderTimestamps.push(candidateTime.valueOf());
+        auditLog.push(`[ASAP] Order ${order.id.substring(0, 6)} (Placed: ${orderCreatedAt.format('ddd M/D h:mm A')}) -> Slot: ${candidateTime.format('ddd M/D h:mm A')}`);
+
+        if (fulfillment.state !== 'COMPLETED' && fulfillment.state !== 'CANCELED') {
+            activeOrders.push({
+                id: order.id,
+                customerName: pickupDetails?.recipient?.displayName || 'Walk-Up / Online',
+                scheduleType: 'ASAP',
+                pickupTime: candidateTime.clone(),
+                state: fulfillment.state,
+                items: (order.lineItems || []).map(i => `${i.quantity}x ${i.name}`)
+            });
+        }
     });
 
-    return ordersBySlot;
+    activeOrders.sort((a, b) => a.pickupTime.valueOf() - b.pickupTime.valueOf());
+
+    return { orderTimestamps, auditLog, activeOrders };
 }
+
+// Helper 3: Find Next Available Pickup Time
+function findNextAvailablePickupTime(
+    businessHours,
+    orderTimestamps,
+    locationTimezone = LOCATION_TIMEZONE,
+    minPrepTimeMinutes = MIN_PREP_TIME_MINUTES,
+    maxOrdersPerWindow = MAX_ORDERS_PER_WINDOW
+) {
+    if (!businessHours || businessHours.length === 0) return null;
+
+    const now = moment().tz(locationTimezone);
+    let candidateTime = now.clone().add(minPrepTimeMinutes, 'minutes');
+    const roundedMinute = Math.ceil(candidateTime.minute() / SLOT_INTERVAL_MINUTES) * SLOT_INTERVAL_MINUTES;
+    candidateTime.minute(roundedMinute).second(0).millisecond(0);
+
+    let iterations = 0;
+    const maxIterations = 1000;
+
+    while (iterations < maxIterations) {
+        iterations++;
+
+        const dayOfWeek = candidateTime.format('ddd').toUpperCase();
+        const candidateMinutes = candidateTime.hour() * 60 + candidateTime.minute();
+        const dayPeriods = businessHours.filter(period => period.dayOfWeek === dayOfWeek);
+
+        if (dayPeriods.length === 0) {
+            candidateTime.add(1, 'day').startOf('day');
+            continue;
+        }
+
+        let isWithinHours = false;
+        for (const period of dayPeriods) {
+            const [startHour, startMin] = period.startLocalTime.split(':').map(Number);
+            const [endHour, endMin] = period.endLocalTime.split(':').map(Number);
+            const startMinutes = startHour * 60 + startMin;
+            const endMinutes = endHour * 60 + endMin;
+
+            if (candidateMinutes >= startMinutes && candidateMinutes < endMinutes) {
+                const minutesSinceOpening = candidateMinutes - startMinutes;
+                if (minutesSinceOpening >= minPrepTimeMinutes) {
+                    isWithinHours = true;
+                    break;
+                }
+            }
+        }
+
+        if (isWithinHours && canBookSlot(candidateTime, orderTimestamps, maxOrdersPerWindow)) {
+            return candidateTime;
+        }
+
+        candidateTime.add(SLOT_INTERVAL_MINUTES, 'minutes');
+    }
+
+    return null;
+}
+
+// ==========================================
+// RENDER AT-A-GLANCE STATUS DASHBOARD (/)
+// ==========================================
+app.get('/', async (req, res) => {
+    try {
+        const locationResult = await squareClient.locationsApi.retrieveLocation(process.env.SQUARE_LOCATION_ID);
+        const businessHours = locationResult.result.location.businessHours?.periods || [];
+
+        const { orderTimestamps, activeOrders } = await buildSharedTimeline(
+            squareClient,
+            process.env.SQUARE_LOCATION_ID,
+            businessHours
+        );
+
+        const nextPickup = findNextAvailablePickupTime(businessHours, orderTimestamps);
+        const now = moment().tz(LOCATION_TIMEZONE);
+
+        let nextPickupDisplay = 'No available pickup times';
+        if (nextPickup) {
+            const isToday = nextPickup.isSame(now, 'day');
+            nextPickupDisplay = isToday
+                ? `Today at ${nextPickup.format('h:mm A')}`
+                : nextPickup.format('ddd, MMM D [at] h:mm A');
+        }
+
+        const ordersHtml = activeOrders.length === 0
+            ? `<div class="empty">No active orders right now.</div>`
+            : activeOrders.map(order => `
+                <div class="card">
+                    <div class="card-top">
+                        <span class="time">${order.pickupTime.format('ddd M/D • h:mm A')}</span>
+                        <span class="badge ${order.scheduleType.toLowerCase()}">${order.scheduleType}</span>
+                    </div>
+                    <div class="customer">${order.customerName} <span class="state">(${order.state})</span></div>
+                    <ul class="items">
+                        ${order.items.map(item => `<li>${item}</li>`).join('')}
+                    </ul>
+                </div>
+            `).join('');
+
+        res.send(`<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Cookie Runner • Live Status</title>
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f8f9fa; color: #1f2937; margin: 0; padding: 20px; }
+        .container { max-width: 600px; margin: 0 auto; }
+        header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
+        h1 { font-size: 1.4rem; margin: 0; color: #b91c1c; }
+        .refresh-btn { background: #b91c1c; color: #fff; border: none; padding: 8px 14px; border-radius: 8px; font-weight: 600; cursor: pointer; text-decoration: none; font-size: 0.9rem; }
+        .hero { background: #fff; border-left: 5px solid #b91c1c; border-radius: 10px; padding: 18px; box-shadow: 0 2px 6px rgba(0,0,0,0.06); margin-bottom: 24px; }
+        .hero-label { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.05em; color: #6b7280; margin-bottom: 4px; }
+        .hero-time { font-size: 1.6rem; font-weight: 700; color: #111827; }
+        .hero-sub { font-size: 0.85rem; color: #6b7280; margin-top: 6px; }
+        h2 { font-size: 1.1rem; margin: 0 0 12px 0; }
+        .card { background: #fff; border-radius: 10px; padding: 14px 16px; margin-bottom: 12px; box-shadow: 0 1px 4px rgba(0,0,0,0.05); }
+        .card-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+        .time { font-weight: 700; color: #111827; }
+        .badge { font-size: 0.72rem; font-weight: 700; padding: 3px 8px; border-radius: 999px; }
+        .badge.asap { background: #fee2e2; color: #991b1b; }
+        .badge.scheduled { background: #dbeafe; color: #1e40af; }
+        .customer { font-weight: 600; margin-bottom: 6px; }
+        .state { font-weight: 400; font-size: 0.85rem; color: #6b7280; }
+        .items { margin: 0; padding-left: 18px; font-size: 0.92rem; color: #374151; }
+        .empty { background: #fff; border-radius: 10px; padding: 24px; text-align: center; color: #6b7280; }
+        footer { margin-top: 24px; font-size: 0.8rem; color: #9ca3af; text-align: center; }
+        footer a { color: #6b7280; margin: 0 8px; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>Cookie Runner Status</h1>
+            <a href="/" class="refresh-btn">Refresh</a>
+        </header>
+
+        <div class="hero">
+            <div class="hero-label">Next Available Pickup</div>
+            <div class="hero-time">${nextPickupDisplay}</div>
+            <div class="hero-sub">Updated ${now.format('h:mm:ss A')} CT • Max ${MAX_ORDERS_PER_WINDOW} orders per 15-min window</div>
+        </div>
+
+        <h2>Active Orders (${activeOrders.length})</h2>
+        ${ordersHtml}
+
+        <footer>
+            <a href="/api/debug-timeline">Timeline JSON</a> •
+            <a href="/api/debug-orders">Orders JSON</a>
+        </footer>
+    </div>
+</body>
+</html>`);
+    } catch (error) {
+        console.error('❌ Dashboard Error:', error);
+        res.status(500).send(`<h2>Cookie Runner Backend is live</h2><p>Could not load live status: ${error.message}</p>`);
+    }
+});
 
 // INVENTORY ENDPOINT
 app.get('/api/inventory', async (req, res) => {
@@ -538,12 +736,8 @@ app.get('/api/orders/past', async (req, res) => {
 
 app.get('/api/available-pickup-times', async (req, res) => {
     try {
-        const locationTimezone = 'America/Chicago';
-        const now = moment().tz(locationTimezone);
+        const now = moment().tz(LOCATION_TIMEZONE);
         const maxDaysAhead = 14;
-        const maxOrdersPerWindow = 2;
-        const slotIntervalMinutes = 15;
-        const minPrepTimeMinutes = 35;
 
         const locationResult = await squareClient.locationsApi.retrieveLocation(process.env.SQUARE_LOCATION_ID);
         const businessHours = locationResult.result.location.businessHours?.periods || [];
@@ -552,18 +746,14 @@ app.get('/api/available-pickup-times', async (req, res) => {
             return res.json({ pickupTimes: [], metadata: { error: 'No business hours' } });
         }
 
-        const ordersBySlot = await buildSharedTimeline(
+        const { orderTimestamps } = await buildSharedTimeline(
             squareClient,
             process.env.SQUARE_LOCATION_ID,
-            businessHours,
-            locationTimezone,
-            minPrepTimeMinutes,
-            maxOrdersPerWindow
+            businessHours
         );
 
-        let currentSlot = now.clone().add(minPrepTimeMinutes, 'minutes');
-        const currentMinute = currentSlot.minute();
-        const roundedMinute = Math.ceil(currentMinute / slotIntervalMinutes) * slotIntervalMinutes;
+        let currentSlot = now.clone().add(MIN_PREP_TIME_MINUTES, 'minutes');
+        const roundedMinute = Math.ceil(currentSlot.minute() / SLOT_INTERVAL_MINUTES) * SLOT_INTERVAL_MINUTES;
         currentSlot.minute(roundedMinute).second(0).millisecond(0);
 
         const availableSlots = [];
@@ -588,10 +778,8 @@ app.get('/api/available-pickup-times', async (req, res) => {
                     if (currentMinutes >= startMinutes && currentMinutes < endMinutes) {
                         const minutesSinceOpening = currentMinutes - startMinutes;
 
-                        if (minutesSinceOpening >= minPrepTimeMinutes) {
-                            const remainder = currentSlot.minute() % slotIntervalMinutes;
-
-                            if (remainder === 0 && canBookSlot(currentSlot, ordersBySlot, maxOrdersPerWindow)) {
+                        if (minutesSinceOpening >= MIN_PREP_TIME_MINUTES) {
+                            if (canBookSlot(currentSlot, orderTimestamps, MAX_ORDERS_PER_WINDOW)) {
                                 availableSlots.push({ time: currentSlot.toISOString() });
                             }
                             break;
@@ -599,7 +787,7 @@ app.get('/api/available-pickup-times', async (req, res) => {
                     }
                 }
 
-                currentSlot.add(slotIntervalMinutes, 'minutes');
+                currentSlot.add(SLOT_INTERVAL_MINUTES, 'minutes');
             } else {
                 currentSlot.add(1, 'day').startOf('day');
             }
@@ -609,9 +797,9 @@ app.get('/api/available-pickup-times', async (req, res) => {
             pickupTimes: availableSlots.map(slot => slot.time),
             metadata: {
                 totalSlots: availableSlots.length,
-                maxOrdersPerWindow: maxOrdersPerWindow,
-                intervalMinutes: slotIntervalMinutes,
-                prepTimeMinutes: minPrepTimeMinutes
+                maxOrdersPerWindow: MAX_ORDERS_PER_WINDOW,
+                intervalMinutes: SLOT_INTERVAL_MINUTES,
+                prepTimeMinutes: MIN_PREP_TIME_MINUTES
             }
         });
 
@@ -623,57 +811,30 @@ app.get('/api/available-pickup-times', async (req, res) => {
 
 app.get('/api/debug-timeline', async (req, res) => {
     try {
-        const locationTimezone = 'America/Chicago';
-        const minPrepTimeMinutes = 35;
-        const maxOrdersPerWindow = 2;
-
         const locationResult = await squareClient.locationsApi.retrieveLocation(process.env.SQUARE_LOCATION_ID);
         const businessHours = locationResult.result.location.businessHours?.periods || [];
 
-        const ordersBySlot = await buildSharedTimeline(
+        const { orderTimestamps, auditLog, activeOrders } = await buildSharedTimeline(
             squareClient,
             process.env.SQUARE_LOCATION_ID,
-            businessHours,
-            locationTimezone,
-            minPrepTimeMinutes,
-            maxOrdersPerWindow
+            businessHours
         );
-        const auditLog = ordersBySlot._auditLog || [];
-        delete ordersBySlot._auditLog;
 
-        const futureDate = moment().add(7, 'days').toDate();
-        const ordersResult = await squareClient.ordersApi.searchOrders({
-            locationIds: [process.env.SQUARE_LOCATION_ID],
-            query: {
-                filter: {
-                    dateTimeFilter: {
-                        createdAt: {
-                            startAt: moment().subtract(7, 'days').toISOString(),
-                            endAt: futureDate.toISOString()
-                        }
-                    }
-                }
-            },
-            limit: 100
-        });
-
-        const cleanOrders = (ordersResult.result.orders || []).map(o => ({
-            orderId: o.id.substring(0, 8) + '...',
-            state: o.state,
-            createdAt: moment(o.createdAt).tz(locationTimezone).format('ddd M/D h:mm A'),
-            scheduleType: o.fulfillments?.[0]?.pickupDetails?.scheduleType || 'UNKNOWN',
-            rawPickupAt: o.fulfillments?.[0]?.pickupDetails?.pickupAt || 'NONE',
-            formattedPickup: o.fulfillments?.[0]?.pickupDetails?.pickupAt
-                ? moment(o.fulfillments[0].pickupDetails.pickupAt).tz(locationTimezone).format('ddd M/D h:mm A')
-                : 'N/A'
-        }));
+        const nextPickup = findNextAvailablePickupTime(businessHours, orderTimestamps);
 
         res.json({
             status: "SUCCESS",
-            timelineBlocks: ordersBySlot,
-            auditLog: auditLog,
-            totalOrdersFound: cleanOrders.length,
-            orderData: cleanOrders
+            nextAvailablePickup: nextPickup ? nextPickup.format('ddd M/D h:mm A') : null,
+            activeOrdersCount: activeOrders.length,
+            activeOrders: activeOrders.map(o => ({
+                id: o.id.substring(0, 8),
+                customer: o.customerName,
+                scheduleType: o.scheduleType,
+                pickupTime: o.pickupTime.format('ddd M/D h:mm A'),
+                state: o.state,
+                items: o.items
+            })),
+            auditLog: auditLog
         });
 
     } catch (error) {
@@ -722,7 +883,7 @@ app.get('/api/debug-orders', async (req, res) => {
                                 pickupAt: f.pickupDetails.pickupAt
                             };
                             if (f.pickupDetails.pickupAt) {
-                                fDetail.pickupDetails.pickupAtFormatted = moment(f.pickupDetails.pickupAt).format('ddd M/D h:mm A');
+                                fDetail.pickupDetails.pickupAtFormatted = moment(f.pickupDetails.pickupAt).tz(LOCATION_TIMEZONE).format('ddd M/D h:mm A');
                             }
                         }
                         detail.fulfillments.push(fDetail);
@@ -750,12 +911,6 @@ app.get('/api/debug-orders', async (req, res) => {
 
 app.get('/api/calculate-immediate-pickup', async (req, res) => {
     try {
-        const locationTimezone = 'America/Chicago';
-        const now = moment().tz(locationTimezone);
-        const minPrepTimeMinutes = 35;
-        const maxOrdersPerWindow = 2;
-        const slotInterval = 5;
-
         const locationResult = await squareClient.locationsApi.retrieveLocation(process.env.SQUARE_LOCATION_ID);
         const businessHours = locationResult.result.location.businessHours?.periods || [];
 
@@ -763,58 +918,20 @@ app.get('/api/calculate-immediate-pickup', async (req, res) => {
             return res.status(400).json({ error: 'Store is currently closed' });
         }
 
-        const ordersBySlot = await buildSharedTimeline(
+        const { orderTimestamps } = await buildSharedTimeline(
             squareClient,
             process.env.SQUARE_LOCATION_ID,
-            businessHours,
-            locationTimezone,
-            minPrepTimeMinutes,
-            maxOrdersPerWindow
+            businessHours
         );
 
-        let candidateTime = now.clone().add(minPrepTimeMinutes, 'minutes');
-        const currentMinute = candidateTime.minute();
-        const roundedMinute = Math.ceil(currentMinute / slotInterval) * slotInterval;
-        candidateTime.minute(roundedMinute).second(0).millisecond(0);
+        const nextPickup = findNextAvailablePickupTime(businessHours, orderTimestamps);
 
-        let iterations = 0;
-        const maxIterations = 500;
-
-        while (iterations < maxIterations) {
-            iterations++;
-
-            const dayOfWeek = candidateTime.format('ddd').toUpperCase();
-            const candidateMinutes = candidateTime.hour() * 60 + candidateTime.minute();
-
-            let isWithinHours = false;
-            for (const period of businessHours) {
-                if (period.dayOfWeek !== dayOfWeek) continue;
-
-                const [startHour, startMin] = period.startLocalTime.split(':').map(Number);
-                const [endHour, endMin] = period.endLocalTime.split(':').map(Number);
-                const startMinutes = startHour * 60 + startMin;
-                const endMinutes = endHour * 60 + endMin;
-
-                if (candidateMinutes >= startMinutes && candidateMinutes < endMinutes) {
-                    const minutesSinceOpening = candidateMinutes - startMinutes;
-                    if (minutesSinceOpening >= minPrepTimeMinutes) {
-                        isWithinHours = true;
-                        break;
-                    }
-                }
-            }
-
-            if (isWithinHours) {
-                if (canBookSlot(candidateTime, ordersBySlot, maxOrdersPerWindow)) {
-                    return res.json({
-                        readyTime: candidateTime.toISOString(),
-                        prepTimeMinutes: minPrepTimeMinutes,
-                        slotInterval: slotInterval
-                    });
-                }
-            }
-
-            candidateTime.add(slotInterval, 'minutes');
+        if (nextPickup) {
+            return res.json({
+                readyTime: nextPickup.toISOString(),
+                prepTimeMinutes: MIN_PREP_TIME_MINUTES,
+                slotInterval: SLOT_INTERVAL_MINUTES
+            });
         }
 
         return res.status(400).json({ error: 'No available pickup times' });
@@ -828,12 +945,11 @@ app.get('/api/calculate-immediate-pickup', async (req, res) => {
 // CALCULATE DELIVERY TIME AND CHECK AVAILABILITY
 app.get('/api/delivery-availability', async (req, res) => {
     try {
-        const locationTimezone = 'America/Chicago';
-        const now = moment().tz(locationTimezone);
+        const now = moment().tz(LOCATION_TIMEZONE);
 
         const deliveryEnabled = process.env.DELIVERY_ENABLED === 'true';
         const deliveryFee = parseFloat(process.env.DELIVERY_FEE) || 5.00;
-        const minPrepTimeMinutes = parseInt(process.env.MIN_PREP_TIME_MINUTES) || 35;
+        const minPrepTimeMinutes = parseInt(process.env.MIN_PREP_TIME_MINUTES) || MIN_PREP_TIME_MINUTES;
         const deliveryMinTime = parseInt(process.env.DELIVERY_MIN_TIME) || 5;
         const deliveryMaxTime = parseInt(process.env.DELIVERY_MAX_TIME) || 15;
 
@@ -1147,8 +1263,6 @@ app.post('/api/webhooks/square', async (req, res) => {
             return;
         }
 
-        // Untracked "Trailer" orders close immediately (COMPLETED).
-        // Tracked "Pickup" orders stay OPEN with an active fulfillment.
         const hasActiveFulfillment = (order.fulfillments || []).some(
             f => f.state === 'PROPOSED' || f.state === 'RESERVED'
         );
@@ -1161,7 +1275,6 @@ app.post('/api/webhooks/square', async (req, res) => {
             return;
         }
 
-        // Look up customer name & phone
         let recipient = { displayName: 'WALK-UP POS ORDER' };
         const customerId = order.customerId || payment.customer_id;
 
@@ -1219,36 +1332,35 @@ app.post('/api/webhooks/square', async (req, res) => {
         });
 
         const { result: { order: paidTicket } } = await squareClient.ordersApi.payOrder(bakeTicket.id, {
-         idempotencyKey: randomUUID(),
-         orderVersion: bakeTicket.version,
-         paymentIds: []
-     });
+            idempotencyKey: randomUUID(),
+            orderVersion: bakeTicket.version,
+            paymentIds: []
+        });
 
-     console.log(`🍪 Sent POS order ${orderId} to home printer as bake ticket ${paidTicket.id} (Recipient: ${recipient.displayName})`);
+        console.log(`🍪 Sent POS order ${orderId} to home printer as bake ticket ${paidTicket.id} (Recipient: ${recipient.displayName})`);
 
-     // Wait 15 seconds so the home POS prints the ticket, then auto-complete it
-     const fulfillmentUid = paidTicket.fulfillments?.[0]?.uid;
-     if (fulfillmentUid) {
-         setTimeout(async () => {
-             try {
-                 await squareClient.ordersApi.updateOrder(paidTicket.id, {
-                     idempotencyKey: randomUUID(),
-                     order: {
-                         locationId: process.env.SQUARE_LOCATION_ID,
-                         version: paidTicket.version,
-                         state: 'COMPLETED',
-                         fulfillments: [{
-                             uid: fulfillmentUid,
-                             state: 'COMPLETED'
-                         }]
-                     }
-                 });
-                 console.log(`✅ Auto-completed duplicate bake ticket ${paidTicket.id}`);
-             } catch (closeErr) {
-                 console.error(`⚠️ Could not auto-complete bake ticket ${paidTicket.id}:`, closeErr.message);
-             }
-         }, 15000);
-     }
+        const fulfillmentUid = paidTicket.fulfillments?.[0]?.uid;
+        if (fulfillmentUid) {
+            setTimeout(async () => {
+                try {
+                    await squareClient.ordersApi.updateOrder(paidTicket.id, {
+                        idempotencyKey: randomUUID(),
+                        order: {
+                            locationId: process.env.SQUARE_LOCATION_ID,
+                            version: paidTicket.version,
+                            state: 'COMPLETED',
+                            fulfillments: [{
+                                uid: fulfillmentUid,
+                                state: 'COMPLETED'
+                            }]
+                        }
+                    });
+                    console.log(`✅ Auto-completed duplicate bake ticket ${paidTicket.id}`);
+                } catch (closeErr) {
+                    console.error(`⚠️ Could not auto-complete bake ticket ${paidTicket.id}:`, closeErr.message);
+                }
+            }, 15000);
+        }
     } catch (error) {
         console.error('❌ Square webhook error:', error.message, error.errors || '');
     }
