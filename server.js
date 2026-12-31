@@ -581,7 +581,6 @@ app.get('/', async (req, res) => {
 <body>
     <div class="container">
         <header>
-            <header>
             <h1>Cookie Runner Status</h1>
             <div class="header-actions">
                 <a href="/trailer" class="btn btn-secondary">Trailer Stock</a>
