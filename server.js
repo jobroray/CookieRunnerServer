@@ -38,7 +38,7 @@ const MAX_ORDERS_PER_WINDOW = 2;
 const SLOT_INTERVAL_MINUTES = 15;
 
 // ==========================================
-// HARDCODED COOKIE LIST & IN-MEMORY BAKE BOARD
+// HARDCODED COOKIE LIST & UPSTASH REDIS BAKE BOARD
 // ==========================================
 const HARDCODED_COOKIES = [
     { id: 'gimme-smore', name: "Gimme S’more" },
@@ -52,8 +52,66 @@ const HARDCODED_COOKIES = [
     { id: 'youre-the-birthday', name: "You’re the Birthday" }
 ];
 
-const extraCookies = [];
-const cookieBakeStatus = {};
+const UPSTASH_URL = process.env.UPSTASH_REDIS_REST_URL;
+const UPSTASH_TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN;
+const BAKE_BOARD_KEY = 'cookie_runner_bake_board';
+
+// Fallback in-memory state if Upstash env vars are not configured
+let memoryBoardState = {
+    cookieBakeStatus: {},
+    extraCookies: []
+};
+
+async function loadBoardState() {
+    if (!UPSTASH_URL || !UPSTASH_TOKEN) {
+        return memoryBoardState;
+    }
+
+    try {
+        const response = await fetch(UPSTASH_URL, {
+            method: 'POST',
+            headers: {
+                Authorization: `Bearer ${UPSTASH_TOKEN}`,
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify(['GET', BAKE_BOARD_KEY])
+        });
+
+        const data = await response.json();
+        if (data && data.result) {
+            const parsed = JSON.parse(data.result);
+            memoryBoardState = {
+                cookieBakeStatus: parsed.cookieBakeStatus || {},
+                extraCookies: Array.isArray(parsed.extraCookies) ? parsed.extraCookies : []
+            };
+        }
+    } catch (err) {
+        console.warn('⚠️ Could not load bake board from Upstash:', err.message);
+    }
+
+    return memoryBoardState;
+}
+
+async function saveBoardState(state) {
+    memoryBoardState = state;
+
+    if (!UPSTASH_URL || !UPSTASH_TOKEN) {
+        return;
+    }
+
+    try {
+        await fetch(UPSTASH_URL, {
+            method: 'POST',
+            headers: {
+                Authorization: `Bearer ${UPSTASH_TOKEN}`,
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify(['SET', BAKE_BOARD_KEY, JSON.stringify(state)])
+        });
+    } catch (err) {
+        console.error('❌ Could not save bake board to Upstash:', err.message);
+    }
+}
 
 let cachedSquareExtras = [];
 let squareExtrasCacheTime = 0;
@@ -97,10 +155,10 @@ async function getSquareCatalogExtras() {
     return cachedSquareExtras;
 }
 
-function getMergedCookieStatus() {
-    const combined = [...HARDCODED_COOKIES, ...extraCookies];
+function mergeCookiesFromState(state) {
+    const combined = [...HARDCODED_COOKIES, ...(state.extraCookies || [])];
     return combined.map(item => {
-        const saved = cookieBakeStatus[item.id] || {};
+        const saved = (state.cookieBakeStatus || {})[item.id] || {};
         return {
             id: item.id,
             name: item.name,
@@ -112,7 +170,6 @@ function getMergedCookieStatus() {
 }
 
 // Helper 1: Exact Rolling 15-Minute Checker
-// Ensures no 15-minute window containing candidateTime already has >= maxOrdersPerWindow orders.
 function canBookSlot(candidateTime, orderTimestamps, maxOrdersPerWindow = MAX_ORDERS_PER_WINDOW) {
     const t = candidateTime.valueOf();
     const windowMs = 15 * 60 * 1000;
@@ -309,21 +366,25 @@ function findNextAvailablePickupTime(
 }
 
 // ==========================================
-// COOKIE BAKE BOARD API
+// COOKIE BAKE BOARD API (UPSTASH REDIS)
 // ==========================================
 app.get('/api/cookie-status', async (req, res) => {
-    const squareExtras = await getSquareCatalogExtras();
-    res.json({ cookies: getMergedCookieStatus(), squareExtras });
+    const [state, squareExtras] = await Promise.all([
+        loadBoardState(),
+        getSquareCatalogExtras()
+    ]);
+    res.json({ cookies: mergeCookiesFromState(state), squareExtras });
 });
 
-app.post('/api/cookie-status', (req, res) => {
+app.post('/api/cookie-status', async (req, res) => {
     try {
         const { action, id, name, onHand, inOven, readyAt } = req.body;
+        const state = await loadBoardState();
 
         if (action === 'resetAll') {
-            Object.keys(cookieBakeStatus).forEach(key => delete cookieBakeStatus[key]);
-            extraCookies.length = 0;
-            return res.json({ success: true, cookies: getMergedCookieStatus() });
+            const freshState = { cookieBakeStatus: {}, extraCookies: [] };
+            await saveBoardState(freshState);
+            return res.json({ success: true, cookies: mergeCookiesFromState(freshState) });
         }
 
         if (action === 'addCookie') {
@@ -332,40 +393,42 @@ app.post('/api/cookie-status', (req, res) => {
                 return res.status(400).json({ error: 'Cookie name is required' });
             }
 
-            const existing = [...HARDCODED_COOKIES, ...extraCookies].find(
+            const existing = [...HARDCODED_COOKIES, ...state.extraCookies].find(
                 c => normalizeName(c.name) === normalizeName(cleanName)
             );
 
             if (existing) {
-                return res.json({ success: true, addedId: existing.id, cookies: getMergedCookieStatus() });
+                return res.json({ success: true, addedId: existing.id, cookies: mergeCookiesFromState(state) });
             }
 
             const newId = id || ('custom-' + normalizeName(cleanName));
-            extraCookies.push({ id: newId, name: cleanName });
-            return res.json({ success: true, addedId: newId, cookies: getMergedCookieStatus() });
+            state.extraCookies.push({ id: newId, name: cleanName });
+            await saveBoardState(state);
+            return res.json({ success: true, addedId: newId, cookies: mergeCookiesFromState(state) });
         }
 
         if (!id) {
             return res.status(400).json({ error: 'Cookie id is required' });
         }
 
-        const current = cookieBakeStatus[id] || { onHand: 0, inOven: 0, readyAt: null };
+        const current = state.cookieBakeStatus[id] || { onHand: 0, inOven: 0, readyAt: null };
 
         if (action === 'outOfOven') {
-            cookieBakeStatus[id] = {
+            state.cookieBakeStatus[id] = {
                 onHand: Math.max(0, (current.onHand || 0) + (current.inOven || 0)),
                 inOven: 0,
                 readyAt: null
             };
         } else {
-            cookieBakeStatus[id] = {
+            state.cookieBakeStatus[id] = {
                 onHand: onHand !== undefined ? Math.max(0, Number(onHand) || 0) : current.onHand,
                 inOven: inOven !== undefined ? Math.max(0, Number(inOven) || 0) : current.inOven,
                 readyAt: readyAt !== undefined ? readyAt : current.readyAt
             };
         }
 
-        res.json({ success: true, cookies: getMergedCookieStatus() });
+        await saveBoardState(state);
+        res.json({ success: true, cookies: mergeCookiesFromState(state) });
     } catch (error) {
         console.error('❌ Error updating cookie status:', error);
         res.status(500).json({ error: 'Failed to update cookie status' });
@@ -380,11 +443,13 @@ app.get('/', async (req, res) => {
         const locationResult = await squareClient.locationsApi.retrieveLocation(process.env.SQUARE_LOCATION_ID);
         const businessHours = locationResult.result.location.businessHours?.periods || [];
 
-        const [{ orderTimestamps, activeOrders }, squareExtras] = await Promise.all([
+        const [{ orderTimestamps, activeOrders }, squareExtras, boardState] = await Promise.all([
             buildSharedTimeline(squareClient, process.env.SQUARE_LOCATION_ID, businessHours),
-            getSquareCatalogExtras()
+            getSquareCatalogExtras(),
+            loadBoardState()
         ]);
-        const cookies = getMergedCookieStatus();
+        const cookies = mergeCookiesFromState(boardState);
+        const totalInOven = cookies.reduce((sum, c) => sum + (c.inOven || 0), 0);
 
         const nextPickup = findNextAvailablePickupTime(businessHours, orderTimestamps);
         const now = moment().tz(LOCATION_TIMEZONE);
@@ -431,9 +496,13 @@ app.get('/', async (req, res) => {
         .btn { background: #b91c1c; color: #fff; border: none; padding: 8px 13px; border-radius: 8px; font-weight: 600; cursor: pointer; text-decoration: none; font-size: 0.85rem; }
         .btn-secondary { background: #e5e7eb; color: #1f2937; }
         .hero { background: #fff; border-left: 5px solid #b91c1c; border-radius: 10px; padding: 16px; box-shadow: 0 2px 6px rgba(0,0,0,0.06); margin-bottom: 20px; }
+        .hero-grid { display: flex; justify-content: space-between; align-items: center; gap: 14px; flex-wrap: wrap; }
         .hero-label { font-size: 0.76rem; text-transform: uppercase; letter-spacing: 0.05em; color: #6b7280; margin-bottom: 4px; }
-        .hero-time { font-size: 1.55rem; font-weight: 700; color: #111827; }
-        .hero-sub { font-size: 0.82rem; color: #6b7280; margin-top: 5px; }
+        .hero-time { font-size: 1.5rem; font-weight: 700; color: #111827; }
+        .hero-oven { background: #fef3c7; border-radius: 10px; padding: 10px 14px; text-align: center; min-width: 115px; }
+        .hero-oven-num { font-size: 1.45rem; font-weight: 800; color: #92400e; line-height: 1.1; }
+        .hero-oven-label { font-size: 0.74rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: #92400e; margin-top: 2px; }
+        .hero-sub { font-size: 0.82rem; color: #6b7280; margin-top: 8px; }
         h2 { font-size: 1.05rem; margin: 22px 0 10px 0; display: flex; justify-content: space-between; align-items: center; }
         .card { background: #fff; border-radius: 10px; padding: 13px 15px; margin-bottom: 10px; box-shadow: 0 1px 4px rgba(0,0,0,0.05); }
         .card-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 5px; }
@@ -481,6 +550,7 @@ app.get('/', async (req, res) => {
         .timer-btn { padding: 6px 10px; border-radius: 6px; border: 1px solid #d1d5db; background: #fff; font-size: 0.82rem; font-weight: 600; cursor: pointer; color: #374151; }
         .timer-btn:active { background: #e5e7eb; }
         .custom-min-input { width: 58px; padding: 6px 7px; border-radius: 6px; border: 1px solid #d1d5db; font-size: 0.82rem; text-align: center; }
+        .exact-time-input { padding: 5px 8px; border-radius: 6px; border: 1px solid #d1d5db; font-size: 0.84rem; background: #fff; color: #111827; }
         .out-btn { background: #16a34a; color: #fff; border: none; padding: 8px 12px; border-radius: 8px; font-weight: 600; font-size: 0.84rem; cursor: pointer; }
         .out-btn:disabled { background: #d1d5db; color: #6b7280; cursor: not-allowed; }
         .ready-tag { font-size: 0.8rem; color: #92400e; font-weight: 600; }
@@ -501,9 +571,17 @@ app.get('/', async (req, res) => {
         </header>
 
         <div class="hero">
-            <div class="hero-label">Next Available Pickup</div>
-            <div class="hero-time">${nextPickupDisplay}</div>
-            <div class="hero-sub">Updated ${now.format('h:mm:ss A')} CT • Max ${MAX_ORDERS_PER_WINDOW} orders per 15-min window</div>
+            <div class="hero-grid">
+                <div>
+                    <div class="hero-label">Next Available Pickup</div>
+                    <div class="hero-time">${nextPickupDisplay}</div>
+                </div>
+                <div class="hero-oven">
+                    <div class="hero-oven-num" id="total-in-oven">${totalInOven}</div>
+                    <div class="hero-oven-label">In Oven Now</div>
+                </div>
+            </div>
+            <div class="hero-sub">Updated ${now.format('h:mm:ss A')} CT</div>
         </div>
 
         <h2>Cookie Board</h2>
@@ -550,12 +628,26 @@ app.get('/', async (req, res) => {
             return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
         }
 
+        function formatTimeForInput(iso) {
+            if (!iso) return '';
+            const d = new Date(iso);
+            const hh = String(d.getHours()).padStart(2, '0');
+            const mm = String(d.getMinutes()).padStart(2, '0');
+            return hh + ':' + mm;
+        }
+
         function toggleCookie(id) {
             expandedId = expandedId === id ? null : id;
             renderBakerControls();
         }
 
         function renderSummary() {
+            const totalInOvenEl = document.getElementById('total-in-oven');
+            if (totalInOvenEl) {
+                const total = cookies.reduce((sum, c) => sum + (c.inOven || 0), 0);
+                totalInOvenEl.textContent = total;
+            }
+
             const container = document.getElementById('cookie-summary');
             const active = cookies.filter(c => c.onHand > 0 || c.inOven > 0 || c.readyAt);
 
@@ -586,6 +678,7 @@ app.get('/', async (req, res) => {
                 const inOvenBadge = c.inOven > 0 ? '<span class="pill-amber">' + c.inOven + ' oven</span>' : '';
                 const emptyLabel = (!onHandBadge && !inOvenBadge) ? '<span class="muted">0</span>' : '';
                 const readyText = c.readyAt ? 'Ready ~' + formatReadyTime(c.readyAt) : 'No timer';
+                const timeInputVal = formatTimeForInput(c.readyAt);
 
                 const bodyHtml = isOpen ? (
                     '<div class="baker-body">' +
@@ -612,6 +705,13 @@ app.get('/', async (req, res) => {
                                 '<button class="timer-btn" onclick="setTimer(\\'' + c.id + '\\', 30)">+30m</button>' +
                                 '<input type="number" min="1" max="240" id="custom-min-' + c.id + '" class="custom-min-input" placeholder="min" />' +
                                 '<button class="timer-btn" onclick="setCustomTimer(\\'' + c.id + '\\')">Set</button>' +
+                            '</div>' +
+                        '</div>' +
+                        '<div class="control-row">' +
+                            '<div class="timer-row">' +
+                                '<span class="control-label">Exact Ready Time</span>' +
+                                '<input type="time" id="exact-time-' + c.id + '" class="exact-time-input" value="' + timeInputVal + '" />' +
+                                '<button class="timer-btn" onclick="setExactTime(\\'' + c.id + '\\')">Set Time</button>' +
                                 '<button class="timer-btn" onclick="clearTimer(\\'' + c.id + '\\')">Clear</button>' +
                             '</div>' +
                         '</div>' +
@@ -694,6 +794,24 @@ app.get('/', async (req, res) => {
             const mins = parseInt(input?.value, 10);
             if (!mins || mins <= 0) return;
             setTimer(id, mins);
+        }
+
+        function setExactTime(id) {
+            const input = document.getElementById('exact-time-' + id);
+            const val = input?.value;
+            if (!val) return;
+
+            const [hours, minutes] = val.split(':').map(Number);
+            const target = new Date();
+            target.setHours(hours, minutes, 0, 0);
+
+            const readyAt = target.toISOString();
+            const item = cookies.find(c => c.id === id);
+            if (!item) return;
+            item.readyAt = readyAt;
+            renderSummary();
+            renderBakerControls();
+            saveUpdate({ id, readyAt });
         }
 
         function clearTimer(id) {
