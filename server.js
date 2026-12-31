@@ -29,6 +29,8 @@ const squareClient = new Client({
     environment: process.env.SQUARE_ENVIRONMENT === 'sandbox' ? Environment.Sandbox : Environment.Production,
 });
 
+const TRAILER_LOCATION_ID = process.env.TRAILER_LOCATION_ID || 'L66D1K7RT0XMF';
+
 // ==========================================
 // SCHEDULING HELPERS
 // ==========================================
@@ -904,8 +906,7 @@ app.get('/trailer', async (req, res) => {
             .replace(/"/g, '&quot;')
             .replace(/'/g, '&#39;');
 
-        const locationId = process.env.SQUARE_LOCATION_ID;
-        const TRAILER_CATEGORY_NAME = 'cr trailer pos';
+        const locationId = TRAILER_LOCATION_ID;
 
         const allCatalogObjects = [];
         let catalogCursor = undefined;
@@ -917,12 +918,8 @@ app.get('/trailer', async (req, res) => {
             catalogCursor = catalogRes.result.cursor;
         } while (catalogCursor);
 
-        const categoryMap = {};
         const imageMap = {};
         allCatalogObjects.forEach(obj => {
-            if (obj.type === 'CATEGORY' && obj.categoryData?.name) {
-                categoryMap[obj.id] = obj.categoryData.name;
-            }
             if (obj.type === 'IMAGE' && obj.imageData?.url) {
                 imageMap[obj.id] = obj.imageData.url;
             }
@@ -947,18 +944,16 @@ app.get('/trailer', async (req, res) => {
         allCatalogObjects.forEach(obj => {
             if (obj.type !== 'ITEM' || !obj.itemData?.name) return;
 
-            const catIds = [];
-            if (obj.itemData.categoryId) catIds.push(obj.itemData.categoryId);
-            if (obj.itemData.reportingCategory?.id) catIds.push(obj.itemData.reportingCategory.id);
-            if (Array.isArray(obj.itemData.categories)) {
-                obj.itemData.categories.forEach(c => { if (c.id) catIds.push(c.id); });
-            }
+            const isPresentAtLocation =
+                (obj.presentAtAllLocations && !(obj.absentAtLocationIds || []).includes(locationId)) ||
+                (obj.presentAtLocationIds || []).includes(locationId);
+            if (!isPresentAtLocation) return;
 
-            const itemCategories = [...new Set(catIds.map(id => categoryMap[id]).filter(Boolean))];
-            const isTrailerItem = itemCategories.some(c => c.toLowerCase() === TRAILER_CATEGORY_NAME);
-            if (!isTrailerItem) return;
-
-            const itemName = obj.itemData.name.trim().replace(/\s+cookie$/i, '');
+            const itemName = obj.itemData.name
+                .trim()
+                .replace(/\s+pos$/i, '')
+                .replace(/\s+cookie$/i, '')
+                .trim();
             const description = (obj.itemData.description || '').trim();
             const imageId = obj.itemData.imageIds?.[0];
             const imageUrl = imageId ? imageMap[imageId] : null;
@@ -989,13 +984,13 @@ app.get('/trailer', async (req, res) => {
         items.sort((a, b) => (b.qty - a.qty) || a.name.localeCompare(b.name));
 
         if (req.query.debug === '1') {
-            return res.json({ count: items.length, items });
+            return res.json({ locationId, count: items.length, items });
         }
 
         const now = moment().tz(LOCATION_TIMEZONE);
 
         const cardsHtml = items.length === 0
-            ? `<div class="empty">No cookies are currently listed.</div>`
+            ? `<div class="empty">No items are currently listed.</div>`
             : items.map(item => {
                 const inStock = item.qty > 0;
                 const stockLabel = inStock ? `${item.qty} in stock` : '0 • Sold Out';
