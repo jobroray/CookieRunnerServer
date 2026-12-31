@@ -909,16 +909,12 @@ app.get('/trailer', async (req, res) => {
         const allCatalogObjects = [];
         let catalogCursor = undefined;
         do {
-            const catalogRes = await squareClient.catalogApi.searchCatalogObjects({
-                objectTypes: ['ITEM', 'CATEGORY'],
-                cursor: catalogCursor
-            });
+            const catalogRes = await squareClient.catalogApi.listCatalog(catalogCursor, 'ITEM,CATEGORY');
             if (catalogRes.result.objects) {
                 allCatalogObjects.push(...catalogRes.result.objects);
             }
             catalogCursor = catalogRes.result.cursor;
         } while (catalogCursor);
-
         const categoryMap = {};
         allCatalogObjects.forEach(obj => {
             if (obj.type === 'CATEGORY' && obj.categoryData?.name) {
@@ -989,6 +985,15 @@ app.get('/trailer', async (req, res) => {
         const totalUnits = inStockItems.reduce((sum, i) => sum + i.qty, 0);
         const now = moment().tz(LOCATION_TIMEZONE);
         const safeItemsJson = JSON.stringify(items).replace(/</g, '\\u003c');
+
+        if (req.query.debug === '1') {
+            return res.json({
+                totalCatalogObjects: allCatalogObjects.length,
+                totalItemsFound: allCatalogItems.length,
+                categories: sortedCategories,
+                items: allCatalogItems.map(i => ({ name: i.name, qty: i.qty, isSoldOut: i.isSoldOut, categories: i.categories }))
+            });
+        }
 
         const categorySwitcherHtml = `<div class="loc-bar">
             <a href="/trailer?category=ALL" class="loc-pill ${selectedCategory === 'ALL' ? 'active' : ''}">All</a>
