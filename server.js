@@ -959,9 +959,13 @@ app.get('/trailer', async (req, res) => {
                 const displayName = (vName && vName !== 'Regular') ? `${itemName} (${vName})` : itemName;
                 const locOverride = (v.itemVariationData?.locationOverrides || []).find(o => o.locationId === locationId);
                 const isSoldOut = locOverride?.soldOut === true;
+                const isTracked = locOverride?.trackInventory !== undefined
+                    ? locOverride.trackInventory === true
+                    : v.itemVariationData?.trackInventory === true;
+                if (!isTracked) return;
+
                 const hasCount = countMap[v.id] !== undefined;
                 const qty = isSoldOut ? 0 : (hasCount ? countMap[v.id] : 0);
-                const isTracked = hasCount || v.itemVariationData?.trackInventory === true;
 
                 allCatalogItems.push({ name: displayName, qty, rawQty: countMap[v.id] ?? null, isTracked, isSoldOut, categories: itemCategories });
             });
