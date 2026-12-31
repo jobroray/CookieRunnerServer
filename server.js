@@ -907,29 +907,44 @@ app.get('/trailer', async (req, res) => {
 
         const locationId = process.env.SQUARE_LOCATION_ID;
 
-        const [catalogRes, invRes] = await Promise.all([
-            squareClient.catalogApi.searchCatalogObjects({ objectTypes: ['ITEM', 'CATEGORY'] }),
-            squareClient.inventoryApi.batchRetrieveInventoryCounts({ locationIds: [locationId] })
-        ]);
+        const allCatalogObjects = [];
+        let catalogCursor = undefined;
+        do {
+            const catalogRes = await squareClient.catalogApi.searchCatalogObjects({
+                objectTypes: ['ITEM', 'CATEGORY'],
+                cursor: catalogCursor
+            });
+            if (catalogRes.result.objects) {
+                allCatalogObjects.push(...catalogRes.result.objects);
+            }
+            catalogCursor = catalogRes.result.cursor;
+        } while (catalogCursor);
 
         const categoryMap = {};
-        (catalogRes.result.objects || []).forEach(obj => {
+        allCatalogObjects.forEach(obj => {
             if (obj.type === 'CATEGORY' && obj.categoryData?.name) {
                 categoryMap[obj.id] = obj.categoryData.name;
             }
         });
 
         const countMap = {};
-        (invRes.result.counts || []).forEach(c => {
-            if (c.state === 'IN_STOCK') {
+        let invCursor = undefined;
+        do {
+            const invRes = await squareClient.inventoryApi.batchRetrieveInventoryCounts({
+                locationIds: [locationId],
+                states: ['IN_STOCK'],
+                cursor: invCursor
+            });
+            (invRes.result.counts || []).forEach(c => {
                 countMap[c.catalogObjectId] = Number(c.quantity) || 0;
-            }
-        });
+            });
+            invCursor = invRes.result.cursor;
+        } while (invCursor);
 
         const allCategoryNames = new Set();
         const allCatalogItems = [];
 
-        (catalogRes.result.objects || []).forEach(obj => {
+        allCatalogObjects.forEach(obj => {
             if (obj.type !== 'ITEM' || !obj.itemData?.name) return;
             const itemName = obj.itemData.name;
 
