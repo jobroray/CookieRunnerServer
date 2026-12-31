@@ -1047,7 +1047,7 @@ app.get('/trailer', async (req, res) => {
             margin-bottom: 20px;
         }
         .brand {
-            font-size: 1.55rem;
+            font-size: 1.25rem;
             font-weight: 700;
             letter-spacing: 0.01em;
             margin: 0;
@@ -1131,14 +1131,16 @@ app.get('/trailer', async (req, res) => {
             opacity: 0.92;
             font-weight: 500;
         }
-        .cookie-img {
+       .cookie-img {
             position: absolute;
-            right: -34px;
+            right: -32px;
             top: 50%;
             transform: translateY(-50%);
-            width: 158px;
-            height: 158px;
-            object-fit: contain;
+            width: 150px;
+            height: 150px;
+            object-fit: cover;
+            object-position: center;
+            border-radius: 50%;
             pointer-events: none;
             filter: drop-shadow(0 8px 14px rgba(0,0,0,0.28));
             z-index: 1;
@@ -1159,7 +1161,7 @@ app.get('/trailer', async (req, res) => {
 </head>
 <body>
     <div class="top-bar">
-        <h1 class="brand">Cookie Runner</h1>
+        <h1 class="brand">Cookie Runner Trailer Stock</h1>
         <a href="/trailer" class="refresh-btn">Refresh</a>
     </div>
 
