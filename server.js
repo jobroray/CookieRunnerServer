@@ -581,8 +581,10 @@ app.get('/', async (req, res) => {
 <body>
     <div class="container">
         <header>
+            <header>
             <h1>Cookie Runner Status</h1>
             <div class="header-actions">
+                <a href="/trailer" class="btn btn-secondary">Trailer Stock</a>
                 <a href="#baker-controls" class="btn btn-secondary">Baker Controls</a>
                 <a href="/" class="btn">Refresh</a>
             </div>
@@ -888,6 +890,217 @@ app.get('/', async (req, res) => {
     } catch (error) {
         console.error('❌ Dashboard Error:', error);
         res.status(500).send(`<h2>Cookie Runner Backend is live</h2><p>Could not load live status: ${error.message}</p>`);
+    }
+});
+
+// ==========================================
+// TRAILER LIVE STOCK PAGE (/trailer)
+// ==========================================
+app.get('/trailer', async (req, res) => {
+    try {
+        const escapeHtml = (str) => String(str || '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+
+        const locationId = process.env.SQUARE_LOCATION_ID;
+
+        const [catalogRes, invRes] = await Promise.all([
+            squareClient.catalogApi.searchCatalogObjects({ objectTypes: ['ITEM', 'CATEGORY'] }),
+            squareClient.inventoryApi.batchRetrieveInventoryCounts({ locationIds: [locationId] })
+        ]);
+
+        const categoryMap = {};
+        (catalogRes.result.objects || []).forEach(obj => {
+            if (obj.type === 'CATEGORY' && obj.categoryData?.name) {
+                categoryMap[obj.id] = obj.categoryData.name;
+            }
+        });
+
+        const countMap = {};
+        (invRes.result.counts || []).forEach(c => {
+            if (c.state === 'IN_STOCK') {
+                countMap[c.catalogObjectId] = Number(c.quantity) || 0;
+            }
+        });
+
+        const allCategoryNames = new Set();
+        const allCatalogItems = [];
+
+        (catalogRes.result.objects || []).forEach(obj => {
+            if (obj.type !== 'ITEM' || !obj.itemData?.name) return;
+            const itemName = obj.itemData.name;
+
+            const catIds = [];
+            if (obj.itemData.categoryId) catIds.push(obj.itemData.categoryId);
+            if (Array.isArray(obj.itemData.categories)) {
+                obj.itemData.categories.forEach(c => { if (c.id) catIds.push(c.id); });
+            }
+
+            const itemCategories = [...new Set(catIds.map(id => categoryMap[id]).filter(Boolean))];
+            if (itemCategories.length === 0) itemCategories.push('Uncategorized');
+            itemCategories.forEach(name => allCategoryNames.add(name));
+
+            (obj.itemData.variations || []).forEach(v => {
+                const vName = v.itemVariationData?.name;
+                const displayName = (vName && vName !== 'Regular') ? `${itemName} (${vName})` : itemName;
+                const hasCount = countMap[v.id] !== undefined;
+                const qty = hasCount ? countMap[v.id] : 0;
+                const isTracked = hasCount || v.itemVariationData?.trackInventory === true;
+
+                allCatalogItems.push({ name: displayName, qty, isTracked, categories: itemCategories });
+            });
+        });
+
+        const sortedCategories = [...allCategoryNames].sort((a, b) => a.localeCompare(b));
+        let selectedCategory = req.query.category;
+        if (!selectedCategory) {
+            const trailerCat = sortedCategories.find(c => c.toLowerCase().includes('trailer'));
+            selectedCategory = trailerCat || 'ALL';
+        }
+
+        const items = selectedCategory === 'ALL'
+            ? allCatalogItems
+            : allCatalogItems.filter(i => i.categories.includes(selectedCategory));
+
+        items.sort((a, b) => (b.qty - a.qty) || a.name.localeCompare(b.name));
+
+        const locationName = selectedCategory === 'ALL' ? 'All Categories' : selectedCategory;
+        const inStockItems = items.filter(i => i.qty > 0);
+        const totalUnits = inStockItems.reduce((sum, i) => sum + i.qty, 0);
+        const now = moment().tz(LOCATION_TIMEZONE);
+        const safeItemsJson = JSON.stringify(items).replace(/</g, '\\u003c');
+
+        const categorySwitcherHtml = `<div class="loc-bar">
+            <a href="/trailer?category=ALL" class="loc-pill ${selectedCategory === 'ALL' ? 'active' : ''}">All</a>
+            ${sortedCategories.map(cat =>
+                `<a href="/trailer?category=${encodeURIComponent(cat)}" class="loc-pill ${cat === selectedCategory ? 'active' : ''}">${escapeHtml(cat)}</a>`
+            ).join('')}
+        </div>`;
+
+        res.send(`<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Cookie Runner • Trailer Stock</title>
+    <style>
+        * { box-sizing: border-box; }
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f8f9fa; color: #1f2937; margin: 0; padding: 18px; }
+        .container { max-width: 600px; margin: 0 auto; }
+        header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
+        h1 { font-size: 1.35rem; margin: 0; color: #b91c1c; }
+        .header-actions { display: flex; gap: 8px; }
+        .btn { background: #b91c1c; color: #fff; border: none; padding: 8px 13px; border-radius: 8px; font-weight: 600; cursor: pointer; text-decoration: none; font-size: 0.85rem; }
+        .btn-secondary { background: #e5e7eb; color: #1f2937; }
+        .loc-bar { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+        .loc-pill { padding: 6px 12px; border-radius: 999px; background: #e5e7eb; color: #374151; text-decoration: none; font-size: 0.82rem; font-weight: 600; }
+        .loc-pill.active { background: #b91c1c; color: #fff; }
+        .hero { background: #fff; border-left: 5px solid #b91c1c; border-radius: 10px; padding: 16px; box-shadow: 0 2px 6px rgba(0,0,0,0.06); margin-bottom: 16px; }
+        .hero-grid { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+        .hero-label { font-size: 0.76rem; text-transform: uppercase; letter-spacing: 0.05em; color: #6b7280; margin-bottom: 4px; }
+        .hero-title { font-size: 1.35rem; font-weight: 700; color: #111827; }
+        .hero-stat { background: #dcfce7; border-radius: 10px; padding: 10px 14px; text-align: center; min-width: 105px; }
+        .hero-stat-num { font-size: 1.4rem; font-weight: 800; color: #166534; line-height: 1.1; }
+        .hero-stat-label { font-size: 0.72rem; font-weight: 700; text-transform: uppercase; color: #166534; margin-top: 2px; }
+        .hero-sub { font-size: 0.82rem; color: #6b7280; margin-top: 8px; }
+        .filter-bar { display: flex; gap: 8px; margin-bottom: 12px; }
+        .search-input { flex: 1; padding: 9px 12px; border-radius: 8px; border: 1px solid #d1d5db; background: #fff; font-size: 0.9rem; }
+        .toggle-btn { background: #fff; color: #374151; border: 1px solid #d1d5db; padding: 9px 12px; border-radius: 8px; font-weight: 600; font-size: 0.84rem; cursor: pointer; white-space: nowrap; }
+        .toggle-btn.active { background: #1f2937; color: #fff; border-color: #1f2937; }
+        .board-table { width: 100%; border-collapse: collapse; background: #fff; border-radius: 10px; overflow: hidden; box-shadow: 0 1px 4px rgba(0,0,0,0.05); }
+        .board-table th, .board-table td { padding: 10px 14px; text-align: left; border-bottom: 1px solid #f3f4f6; font-size: 0.92rem; }
+        .board-table th { background: #f9fafb; font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.04em; color: #6b7280; }
+        .board-table tr:last-child td { border-bottom: none; }
+        .qty-col { text-align: right; width: 90px; }
+        .pill-green { background: #dcfce7; color: #166534; font-weight: 700; padding: 3px 10px; border-radius: 999px; font-size: 0.84rem; }
+        .pill-gray { background: #f3f4f6; color: #6b7280; font-weight: 600; padding: 3px 10px; border-radius: 999px; font-size: 0.82rem; }
+        .empty { background: #fff; border-radius: 10px; padding: 20px; text-align: center; color: #6b7280; font-size: 0.9rem; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>Trailer Stock</h1>
+            <div class="header-actions">
+                <a href="/" class="btn btn-secondary">Live Status</a>
+                <a href="/trailer?category=${encodeURIComponent(selectedCategory)}" class="btn">Refresh</a>
+            </div>
+        </header>
+
+        ${categorySwitcherHtml}
+
+        <div class="hero">
+            <div class="hero-grid">
+                <div>
+                    <div class="hero-label">Square POS Inventory</div>
+                    <div class="hero-title">${escapeHtml(locationName)}</div>
+                </div>
+                <div class="hero-stat">
+                    <div class="hero-stat-num">${totalUnits}</div>
+                    <div class="hero-stat-label">Total In Stock</div>
+                </div>
+            </div>
+            <div class="hero-sub">${inStockItems.length} item${inStockItems.length === 1 ? '' : 's'} in stock • Updated ${now.format('h:mm:ss A')} CT</div>
+        </div>
+
+        <div class="filter-bar">
+            <input id="search-box" class="search-input" placeholder="Filter items..." oninput="renderTable()" />
+            <button id="toggle-all-btn" class="toggle-btn" onclick="toggleShowAll()">Show All</button>
+        </div>
+
+        <div id="stock-list"></div>
+    </div>
+
+    <script>
+        const allItems = ${safeItemsJson};
+        let showAll = false;
+
+        function toggleShowAll() {
+            showAll = !showAll;
+            const btn = document.getElementById('toggle-all-btn');
+            btn.textContent = showAll ? 'In Stock Only' : 'Show All';
+            btn.classList.toggle('active', showAll);
+            renderTable();
+        }
+
+        function renderTable() {
+            const query = (document.getElementById('search-box').value || '').trim().toLowerCase();
+            const filtered = allItems.filter(item => {
+                if (!showAll && item.qty <= 0) return false;
+                if (query && !item.name.toLowerCase().includes(query)) return false;
+                return true;
+            });
+
+            const container = document.getElementById('stock-list');
+            if (filtered.length === 0) {
+                container.innerHTML = '<div class="empty">No matching items in stock.</div>';
+                return;
+            }
+
+            const rows = filtered.map(item => {
+                const badge = item.qty > 0
+                    ? '<span class="pill-green">' + item.qty + '</span>'
+                    : '<span class="pill-gray">0</span>';
+                return '<tr><td><strong>' + item.name + '</strong></td><td class="qty-col">' + badge + '</td></tr>';
+            }).join('');
+
+            container.innerHTML =
+                '<table class="board-table">' +
+                '<thead><tr><th>Item</th><th class="qty-col">In Stock</th></tr></thead>' +
+                '<tbody>' + rows + '</tbody>' +
+                '</table>';
+        }
+
+        renderTable();
+    </script>
+</body>
+</html>`);
+    } catch (error) {
+        console.error('❌ Trailer Stock Error:', error);
+        res.status(500).send(`<h2>Trailer Stock Error</h2><p>${error.message}</p>`);
     }
 });
 
