@@ -38,17 +38,35 @@ const MAX_ORDERS_PER_WINDOW = 2;
 const SLOT_INTERVAL_MINUTES = 15;
 
 // ==========================================
-// IN-MEMORY BAKE BOARD STATE
+// HARDCODED COOKIE LIST & IN-MEMORY BAKE BOARD
 // ==========================================
+const HARDCODED_COOKIES = [
+    { id: 'gimme-smore', name: "Gimme S’more" },
+    { id: 'krisp-krinkle', name: 'Krisp Krinkle' },
+    { id: 'chocolot', name: 'ChocoLot' },
+    { id: 'nococojo', name: 'NoCocoJo' },
+    { id: 'pb-and-k', name: 'PB & K' },
+    { id: 'snookerdiddle', name: 'Snookerdiddle' },
+    { id: 'the-mac', name: 'The Mac' },
+    { id: 'the-saint', name: 'The Saint' },
+    { id: 'youre-the-birthday', name: "You’re the Birthday" }
+];
+
+const extraCookies = [];
 const cookieBakeStatus = {};
-let cachedCatalogItems = [];
-let catalogCacheTimestamp = 0;
+
+let cachedSquareExtras = [];
+let squareExtrasCacheTime = 0;
 const CATALOG_CACHE_TTL_MS = 5 * 60 * 1000;
 
-async function getCatalogCookies() {
+function normalizeName(name) {
+    return String(name || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+async function getSquareCatalogExtras() {
     const nowMs = Date.now();
-    if (cachedCatalogItems.length > 0 && (nowMs - catalogCacheTimestamp) < CATALOG_CACHE_TTL_MS) {
-        return cachedCatalogItems;
+    if (cachedSquareExtras.length > 0 && (nowMs - squareExtrasCacheTime) < CATALOG_CACHE_TTL_MS) {
+        return cachedSquareExtras;
     }
 
     try {
@@ -56,25 +74,32 @@ async function getCatalogCookies() {
             objectTypes: ['ITEM']
         });
 
-        cachedCatalogItems = (result.objects || [])
-            .filter(obj => obj.type === 'ITEM' && obj.itemData?.name)
-            .map(obj => ({
-                id: obj.id,
-                name: obj.itemData.name
-            }))
-            .sort((a, b) => a.name.localeCompare(b.name));
+        const hardcodedSet = new Set(HARDCODED_COOKIES.map(c => normalizeName(c.name)));
+        const seenNames = new Set();
+        const extras = [];
 
-        catalogCacheTimestamp = nowMs;
+        (result.objects || []).forEach(obj => {
+            if (obj.type !== 'ITEM' || !obj.itemData?.name) return;
+            const cleanName = obj.itemData.name.trim();
+            const norm = normalizeName(cleanName);
+            if (!norm || hardcodedSet.has(norm) || seenNames.has(norm)) return;
+            seenNames.add(norm);
+            extras.push({ id: obj.id, name: cleanName });
+        });
+
+        extras.sort((a, b) => a.name.localeCompare(b.name));
+        cachedSquareExtras = extras;
+        squareExtrasCacheTime = nowMs;
     } catch (err) {
-        console.warn('⚠️ Could not fetch catalog items for bake board:', err.message);
+        console.warn('⚠️ Could not fetch Square catalog extras:', err.message);
     }
 
-    return cachedCatalogItems;
+    return cachedSquareExtras;
 }
 
-async function getMergedCookieStatus() {
-    const items = await getCatalogCookies();
-    return items.map(item => {
+function getMergedCookieStatus() {
+    const combined = [...HARDCODED_COOKIES, ...extraCookies];
+    return combined.map(item => {
         const saved = cookieBakeStatus[item.id] || {};
         return {
             id: item.id,
@@ -287,23 +312,37 @@ function findNextAvailablePickupTime(
 // COOKIE BAKE BOARD API
 // ==========================================
 app.get('/api/cookie-status', async (req, res) => {
-    try {
-        const cookies = await getMergedCookieStatus();
-        res.json({ cookies });
-    } catch (error) {
-        console.error('❌ Error fetching cookie status:', error);
-        res.status(500).json({ error: 'Failed to load cookie status' });
-    }
+    const squareExtras = await getSquareCatalogExtras();
+    res.json({ cookies: getMergedCookieStatus(), squareExtras });
 });
 
-app.post('/api/cookie-status', async (req, res) => {
+app.post('/api/cookie-status', (req, res) => {
     try {
-        const { action, id, onHand, inOven, readyAt } = req.body;
+        const { action, id, name, onHand, inOven, readyAt } = req.body;
 
         if (action === 'resetAll') {
             Object.keys(cookieBakeStatus).forEach(key => delete cookieBakeStatus[key]);
-            const cookies = await getMergedCookieStatus();
-            return res.json({ success: true, cookies });
+            extraCookies.length = 0;
+            return res.json({ success: true, cookies: getMergedCookieStatus() });
+        }
+
+        if (action === 'addCookie') {
+            const cleanName = String(name || '').trim();
+            if (!cleanName) {
+                return res.status(400).json({ error: 'Cookie name is required' });
+            }
+
+            const existing = [...HARDCODED_COOKIES, ...extraCookies].find(
+                c => normalizeName(c.name) === normalizeName(cleanName)
+            );
+
+            if (existing) {
+                return res.json({ success: true, addedId: existing.id, cookies: getMergedCookieStatus() });
+            }
+
+            const newId = id || ('custom-' + normalizeName(cleanName));
+            extraCookies.push({ id: newId, name: cleanName });
+            return res.json({ success: true, addedId: newId, cookies: getMergedCookieStatus() });
         }
 
         if (!id) {
@@ -326,8 +365,7 @@ app.post('/api/cookie-status', async (req, res) => {
             };
         }
 
-        const cookies = await getMergedCookieStatus();
-        res.json({ success: true, cookies });
+        res.json({ success: true, cookies: getMergedCookieStatus() });
     } catch (error) {
         console.error('❌ Error updating cookie status:', error);
         res.status(500).json({ error: 'Failed to update cookie status' });
@@ -342,10 +380,11 @@ app.get('/', async (req, res) => {
         const locationResult = await squareClient.locationsApi.retrieveLocation(process.env.SQUARE_LOCATION_ID);
         const businessHours = locationResult.result.location.businessHours?.periods || [];
 
-        const [{ orderTimestamps, activeOrders }, cookies] = await Promise.all([
+        const [{ orderTimestamps, activeOrders }, squareExtras] = await Promise.all([
             buildSharedTimeline(squareClient, process.env.SQUARE_LOCATION_ID, businessHours),
-            getMergedCookieStatus()
+            getSquareCatalogExtras()
         ]);
+        const cookies = getMergedCookieStatus();
 
         const nextPickup = findNextAvailablePickupTime(businessHours, orderTimestamps);
         const now = moment().tz(LOCATION_TIMEZONE);
@@ -374,6 +413,7 @@ app.get('/', async (req, res) => {
             `).join('');
 
         const safeCookiesJson = JSON.stringify(cookies).replace(/</g, '\\u003c');
+        const safeSquareExtrasJson = JSON.stringify(squareExtras).replace(/</g, '\\u003c');
 
         res.send(`<!DOCTYPE html>
 <html lang="en">
@@ -383,57 +423,70 @@ app.get('/', async (req, res) => {
     <title>Cookie Runner • Live Status</title>
     <style>
         * { box-sizing: border-box; }
-        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f8f9fa; color: #1f2937; margin: 0; padding: 20px; }
-        .container { max-width: 640px; margin: 0 auto; }
-        header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
-        h1 { font-size: 1.4rem; margin: 0; color: #b91c1c; }
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f8f9fa; color: #1f2937; margin: 0; padding: 18px; }
+        .container { max-width: 600px; margin: 0 auto; }
+        header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
+        h1 { font-size: 1.35rem; margin: 0; color: #b91c1c; }
         .header-actions { display: flex; gap: 8px; }
-        .btn { background: #b91c1c; color: #fff; border: none; padding: 8px 14px; border-radius: 8px; font-weight: 600; cursor: pointer; text-decoration: none; font-size: 0.88rem; }
+        .btn { background: #b91c1c; color: #fff; border: none; padding: 8px 13px; border-radius: 8px; font-weight: 600; cursor: pointer; text-decoration: none; font-size: 0.85rem; }
         .btn-secondary { background: #e5e7eb; color: #1f2937; }
-        .hero { background: #fff; border-left: 5px solid #b91c1c; border-radius: 10px; padding: 18px; box-shadow: 0 2px 6px rgba(0,0,0,0.06); margin-bottom: 22px; }
-        .hero-label { font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.05em; color: #6b7280; margin-bottom: 4px; }
-        .hero-time { font-size: 1.6rem; font-weight: 700; color: #111827; }
-        .hero-sub { font-size: 0.84rem; color: #6b7280; margin-top: 6px; }
-        h2 { font-size: 1.1rem; margin: 24px 0 12px 0; display: flex; justify-content: space-between; align-items: center; }
-        .card { background: #fff; border-radius: 10px; padding: 14px 16px; margin-bottom: 12px; box-shadow: 0 1px 4px rgba(0,0,0,0.05); }
-        .card-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+        .hero { background: #fff; border-left: 5px solid #b91c1c; border-radius: 10px; padding: 16px; box-shadow: 0 2px 6px rgba(0,0,0,0.06); margin-bottom: 20px; }
+        .hero-label { font-size: 0.76rem; text-transform: uppercase; letter-spacing: 0.05em; color: #6b7280; margin-bottom: 4px; }
+        .hero-time { font-size: 1.55rem; font-weight: 700; color: #111827; }
+        .hero-sub { font-size: 0.82rem; color: #6b7280; margin-top: 5px; }
+        h2 { font-size: 1.05rem; margin: 22px 0 10px 0; display: flex; justify-content: space-between; align-items: center; }
+        .card { background: #fff; border-radius: 10px; padding: 13px 15px; margin-bottom: 10px; box-shadow: 0 1px 4px rgba(0,0,0,0.05); }
+        .card-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 5px; }
         .time { font-weight: 700; color: #111827; }
         .badge { font-size: 0.72rem; font-weight: 700; padding: 3px 8px; border-radius: 999px; }
         .badge.asap { background: #fee2e2; color: #991b1b; }
         .badge.scheduled { background: #dbeafe; color: #1e40af; }
-        .customer { font-weight: 600; margin-bottom: 6px; }
-        .state { font-weight: 400; font-size: 0.85rem; color: #6b7280; }
-        .items { margin: 0; padding-left: 18px; font-size: 0.92rem; color: #374151; }
-        .empty { background: #fff; border-radius: 10px; padding: 20px; text-align: center; color: #6b7280; font-size: 0.92rem; }
+        .customer { font-weight: 600; margin-bottom: 5px; }
+        .state { font-weight: 400; font-size: 0.84rem; color: #6b7280; }
+        .items { margin: 0; padding-left: 18px; font-size: 0.9rem; color: #374151; }
+        .empty { background: #fff; border-radius: 10px; padding: 18px; text-align: center; color: #6b7280; font-size: 0.9rem; }
 
         /* Cookie Summary Board */
         .board-table { width: 100%; border-collapse: collapse; background: #fff; border-radius: 10px; overflow: hidden; box-shadow: 0 1px 4px rgba(0,0,0,0.05); }
-        .board-table th, .board-table td { padding: 10px 12px; text-align: left; border-bottom: 1px solid #f3f4f6; font-size: 0.92rem; }
-        .board-table th { background: #f9fafb; font-size: 0.76rem; text-transform: uppercase; letter-spacing: 0.04em; color: #6b7280; }
+        .board-table th, .board-table td { padding: 9px 12px; text-align: left; border-bottom: 1px solid #f3f4f6; font-size: 0.9rem; }
+        .board-table th { background: #f9fafb; font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.04em; color: #6b7280; }
         .board-table tr:last-child td { border-bottom: none; }
-        .pill-green { background: #dcfce7; color: #166534; font-weight: 700; padding: 2px 8px; border-radius: 999px; font-size: 0.85rem; }
-        .pill-amber { background: #fef3c7; color: #92400e; font-weight: 700; padding: 2px 8px; border-radius: 999px; font-size: 0.85rem; }
+        .pill-green { background: #dcfce7; color: #166534; font-weight: 700; padding: 2px 8px; border-radius: 999px; font-size: 0.82rem; }
+        .pill-amber { background: #fef3c7; color: #92400e; font-weight: 700; padding: 2px 8px; border-radius: 999px; font-size: 0.82rem; }
         .muted { color: #9ca3af; }
 
-        /* Baker Controls Section */
-        .divider { border: none; border-top: 2px dashed #e5e7eb; margin: 32px 0 20px 0; }
-        .baker-card { background: #fff; border-radius: 10px; padding: 14px 16px; margin-bottom: 12px; box-shadow: 0 1px 4px rgba(0,0,0,0.05); }
-        .baker-name { font-weight: 700; font-size: 1rem; margin-bottom: 10px; color: #111827; }
-        .control-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; gap: 10px; flex-wrap: wrap; }
-        .control-label { font-size: 0.86rem; color: #4b5563; font-weight: 600; min-width: 75px; }
+        /* Condensed Add-from-Square Bar */
+        .add-bar { display: flex; gap: 8px; margin-bottom: 12px; }
+        .add-input { flex: 1; padding: 9px 12px; border-radius: 8px; border: 1px solid #d1d5db; background: #fff; font-size: 0.9rem; color: #111827; }
+        .add-btn { background: #374151; color: #fff; border: none; padding: 9px 14px; border-radius: 8px; font-weight: 600; font-size: 0.86rem; cursor: pointer; white-space: nowrap; }
+
+        /* Compact Tap-to-Expand Baker Controls */
+        .divider { border: none; border-top: 2px dashed #e5e7eb; margin: 28px 0 18px 0; }
+        .baker-list { background: #fff; border-radius: 10px; overflow: hidden; box-shadow: 0 1px 4px rgba(0,0,0,0.06); }
+        .baker-item { border-bottom: 1px solid #f3f4f6; }
+        .baker-item:last-child { border-bottom: none; }
+        .baker-header { width: 100%; background: #fff; border: none; padding: 13px 15px; display: flex; justify-content: space-between; align-items: center; cursor: pointer; text-align: left; }
+        .baker-header:active { background: #f9fafb; }
+        .baker-title { font-weight: 700; font-size: 0.96rem; color: #111827; }
+        .baker-meta { display: flex; align-items: center; gap: 6px; font-size: 0.82rem; }
+        .chevron { color: #9ca3af; font-size: 0.8rem; margin-left: 4px; }
+        .baker-body { padding: 4px 15px 14px 15px; background: #fafafa; border-top: 1px solid #f3f4f6; }
+        .control-row { display: flex; justify-content: space-between; align-items: center; margin-top: 10px; gap: 8px; flex-wrap: wrap; }
+        .control-label { font-size: 0.86rem; color: #4b5563; font-weight: 600; }
         .stepper { display: flex; align-items: center; gap: 10px; }
-        .step-btn { width: 38px; height: 38px; border-radius: 8px; border: 1px solid #d1d5db; background: #f9fafb; font-size: 1.2rem; font-weight: 700; cursor: pointer; color: #111827; }
+        .step-btn { width: 38px; height: 38px; border-radius: 8px; border: 1px solid #d1d5db; background: #fff; font-size: 1.2rem; font-weight: 700; cursor: pointer; color: #111827; }
         .step-btn:active { background: #e5e7eb; }
-        .step-val { font-size: 1.1rem; font-weight: 700; min-width: 28px; text-align: center; }
+        .step-val { font-size: 1.05rem; font-weight: 700; min-width: 26px; text-align: center; }
         .timer-row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
         .timer-btn { padding: 6px 10px; border-radius: 6px; border: 1px solid #d1d5db; background: #fff; font-size: 0.82rem; font-weight: 600; cursor: pointer; color: #374151; }
-        .timer-btn:active { background: #f3f4f6; }
+        .timer-btn:active { background: #e5e7eb; }
+        .custom-min-input { width: 58px; padding: 6px 7px; border-radius: 6px; border: 1px solid #d1d5db; font-size: 0.82rem; text-align: center; }
         .out-btn { background: #16a34a; color: #fff; border: none; padding: 8px 12px; border-radius: 8px; font-weight: 600; font-size: 0.84rem; cursor: pointer; }
         .out-btn:disabled { background: #d1d5db; color: #6b7280; cursor: not-allowed; }
-        .ready-tag { font-size: 0.82rem; color: #92400e; font-weight: 600; }
+        .ready-tag { font-size: 0.8rem; color: #92400e; font-weight: 600; }
         .reset-btn { background: #fff; color: #b91c1c; border: 1px solid #fca5a5; padding: 6px 12px; border-radius: 8px; font-size: 0.82rem; font-weight: 600; cursor: pointer; }
 
-        footer { margin-top: 28px; font-size: 0.8rem; color: #9ca3af; text-align: center; }
+        footer { margin-top: 26px; font-size: 0.8rem; color: #9ca3af; text-align: center; }
         footer a { color: #6b7280; margin: 0 8px; }
     </style>
 </head>
@@ -465,7 +518,14 @@ app.get('/', async (req, res) => {
             <span>Baker Controls</span>
             <button class="reset-btn" onclick="resetAllCookies()">Reset All</button>
         </h2>
-        <div id="baker-list"></div>
+
+        <div class="add-bar">
+            <input id="square-search" class="add-input" list="square-cookies-list" placeholder="Add new cookie from Square..." />
+            <datalist id="square-cookies-list"></datalist>
+            <button class="add-btn" onclick="addCookieFromBar()">+ Add</button>
+        </div>
+
+        <div id="baker-list" class="baker-list"></div>
 
         <footer>
             <a href="/api/debug-timeline">Timeline JSON</a> •
@@ -476,6 +536,13 @@ app.get('/', async (req, res) => {
 
     <script>
         let cookies = ${safeCookiesJson};
+        const squareExtras = ${safeSquareExtrasJson};
+        let expandedId = null;
+
+        function populateSquareDropdown() {
+            const list = document.getElementById('square-cookies-list');
+            list.innerHTML = squareExtras.map(item => '<option value="' + item.name.replace(/"/g, '&quot;') + '"></option>').join('');
+        }
 
         function formatReadyTime(iso) {
             if (!iso) return '';
@@ -483,12 +550,17 @@ app.get('/', async (req, res) => {
             return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
         }
 
+        function toggleCookie(id) {
+            expandedId = expandedId === id ? null : id;
+            renderBakerControls();
+        }
+
         function renderSummary() {
             const container = document.getElementById('cookie-summary');
             const active = cookies.filter(c => c.onHand > 0 || c.inOven > 0 || c.readyAt);
 
             if (active.length === 0) {
-                container.innerHTML = '<div class="empty">No cookie counts set yet. Scroll down to Baker Controls to update.</div>';
+                container.innerHTML = '<div class="empty">No cookie counts set yet. Tap a cookie in Baker Controls below to update.</div>';
                 return;
             }
 
@@ -508,16 +580,15 @@ app.get('/', async (req, res) => {
 
         function renderBakerControls() {
             const container = document.getElementById('baker-list');
-            if (cookies.length === 0) {
-                container.innerHTML = '<div class="empty">No catalog items found in Square.</div>';
-                return;
-            }
-
             container.innerHTML = cookies.map(c => {
-                const readyText = c.readyAt ? 'Ready ~' + formatReadyTime(c.readyAt) : 'No timer set';
-                return (
-                    '<div class="baker-card">' +
-                        '<div class="baker-name">' + c.name + '</div>' +
+                const isOpen = expandedId === c.id;
+                const onHandBadge = c.onHand > 0 ? '<span class="pill-green">' + c.onHand + ' ready</span>' : '';
+                const inOvenBadge = c.inOven > 0 ? '<span class="pill-amber">' + c.inOven + ' oven</span>' : '';
+                const emptyLabel = (!onHandBadge && !inOvenBadge) ? '<span class="muted">0</span>' : '';
+                const readyText = c.readyAt ? 'Ready ~' + formatReadyTime(c.readyAt) : 'No timer';
+
+                const bodyHtml = isOpen ? (
+                    '<div class="baker-body">' +
                         '<div class="control-row">' +
                             '<span class="control-label">On Hand</span>' +
                             '<div class="stepper">' +
@@ -539,11 +610,25 @@ app.get('/', async (req, res) => {
                                 '<button class="timer-btn" onclick="setTimer(\\'' + c.id + '\\', 15)">+15m</button>' +
                                 '<button class="timer-btn" onclick="setTimer(\\'' + c.id + '\\', 20)">+20m</button>' +
                                 '<button class="timer-btn" onclick="setTimer(\\'' + c.id + '\\', 30)">+30m</button>' +
+                                '<input type="number" min="1" max="240" id="custom-min-' + c.id + '" class="custom-min-input" placeholder="min" />' +
+                                '<button class="timer-btn" onclick="setCustomTimer(\\'' + c.id + '\\')">Set</button>' +
                                 '<button class="timer-btn" onclick="clearTimer(\\'' + c.id + '\\')">Clear</button>' +
-                                '<span class="ready-tag">' + readyText + '</span>' +
                             '</div>' +
+                        '</div>' +
+                        '<div class="control-row">' +
+                            '<span class="ready-tag">' + readyText + '</span>' +
                             '<button class="out-btn" ' + (c.inOven === 0 ? 'disabled' : '') + ' onclick="outOfOven(\\'' + c.id + '\\')">Out of Oven</button>' +
                         '</div>' +
+                    '</div>'
+                ) : '';
+
+                return (
+                    '<div class="baker-item">' +
+                        '<button class="baker-header" onclick="toggleCookie(\\'' + c.id + '\\')">' +
+                            '<span class="baker-title">' + c.name + '</span>' +
+                            '<span class="baker-meta">' + onHandBadge + inOvenBadge + emptyLabel + '<span class="chevron">' + (isOpen ? '▲' : '▼') + '</span></span>' +
+                        '</button>' +
+                        bodyHtml +
                     '</div>'
                 );
             }).join('');
@@ -559,12 +644,29 @@ app.get('/', async (req, res) => {
                 const data = await res.json();
                 if (data.cookies) {
                     cookies = data.cookies;
+                    if (data.addedId) {
+                        expandedId = data.addedId;
+                    }
                     renderSummary();
                     renderBakerControls();
                 }
             } catch (err) {
                 alert('Could not save update. Please try again.');
             }
+        }
+
+        function addCookieFromBar() {
+            const input = document.getElementById('square-search');
+            const val = input.value.trim();
+            if (!val) return;
+
+            const match = squareExtras.find(item => item.name.toLowerCase() === val.toLowerCase());
+            saveUpdate({
+                action: 'addCookie',
+                id: match ? match.id : undefined,
+                name: match ? match.name : val
+            });
+            input.value = '';
         }
 
         function adjust(id, field, delta) {
@@ -585,6 +687,13 @@ app.get('/', async (req, res) => {
             renderSummary();
             renderBakerControls();
             saveUpdate({ id, readyAt });
+        }
+
+        function setCustomTimer(id) {
+            const input = document.getElementById('custom-min-' + id);
+            const mins = parseInt(input?.value, 10);
+            if (!mins || mins <= 0) return;
+            setTimer(id, mins);
         }
 
         function clearTimer(id) {
@@ -609,9 +718,11 @@ app.get('/', async (req, res) => {
 
         function resetAllCookies() {
             if (!confirm('Reset all On Hand and In Oven counts to 0?')) return;
+            expandedId = null;
             saveUpdate({ action: 'resetAll' });
         }
 
+        populateSquareDropdown();
         renderSummary();
         renderBakerControls();
     </script>
