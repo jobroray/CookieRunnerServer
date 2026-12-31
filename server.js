@@ -958,7 +958,7 @@ app.get('/trailer', async (req, res) => {
             const isTrailerItem = itemCategories.some(c => c.toLowerCase() === TRAILER_CATEGORY_NAME);
             if (!isTrailerItem) return;
 
-            const itemName = obj.itemData.name.trim();
+            const itemName = obj.itemData.name.trim().replace(/\s+cookie$/i, '');
             const description = (obj.itemData.description || '').trim();
             const imageId = obj.itemData.imageIds?.[0];
             const imageUrl = imageId ? imageMap[imageId] : null;
