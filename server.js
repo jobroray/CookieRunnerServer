@@ -963,7 +963,7 @@ app.get('/trailer', async (req, res) => {
                 const qty = isSoldOut ? 0 : (hasCount ? countMap[v.id] : 0);
                 const isTracked = hasCount || v.itemVariationData?.trackInventory === true;
 
-                allCatalogItems.push({ name: displayName, qty, isTracked, isSoldOut, categories: itemCategories });
+                allCatalogItems.push({ name: displayName, qty, rawQty: countMap[v.id] ?? null, isTracked, isSoldOut, categories: itemCategories });
             });
         });
 
@@ -991,7 +991,7 @@ app.get('/trailer', async (req, res) => {
                 totalCatalogObjects: allCatalogObjects.length,
                 totalItemsFound: allCatalogItems.length,
                 categories: sortedCategories,
-                items: allCatalogItems.map(i => ({ name: i.name, qty: i.qty, isSoldOut: i.isSoldOut, categories: i.categories }))
+                items: allCatalogItems.map(i => ({ name: i.name, qty: i.qty, rawQty: i.rawQty, isSoldOut: i.isSoldOut, categories: i.categories }))
             });
         }
 
