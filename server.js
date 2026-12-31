@@ -949,6 +949,7 @@ app.get('/trailer', async (req, res) => {
 
             const catIds = [];
             if (obj.itemData.categoryId) catIds.push(obj.itemData.categoryId);
+            if (obj.itemData.reportingCategory?.id) catIds.push(obj.itemData.reportingCategory.id);
             if (Array.isArray(obj.itemData.categories)) {
                 obj.itemData.categories.forEach(c => { if (c.id) catIds.push(c.id); });
             }
