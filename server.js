@@ -1050,7 +1050,7 @@ app.get('/trailer', async (req, res) => {
 
         <div class="filter-bar">
             <input id="search-box" class="search-input" placeholder="Filter items..." oninput="renderTable()" />
-            <button id="toggle-all-btn" class="toggle-btn" onclick="toggleShowAll()">Show All</button>
+            <button id="toggle-all-btn" class="toggle-btn" onclick="toggleShowAll()">In Stock Only</button>
         </div>
 
         <div id="stock-list"></div>
@@ -1058,13 +1058,13 @@ app.get('/trailer', async (req, res) => {
 
     <script>
         const allItems = ${safeItemsJson};
-        let showAll = false;
+        let showAll = true;
 
         function toggleShowAll() {
             showAll = !showAll;
             const btn = document.getElementById('toggle-all-btn');
             btn.textContent = showAll ? 'In Stock Only' : 'Show All';
-            btn.classList.toggle('active', showAll);
+            btn.classList.toggle('active', !showAll);
             renderTable();
         }
 
