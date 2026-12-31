@@ -63,30 +63,48 @@ let memoryBoardState = {
 };
 
 async function loadBoardState() {
-    if (!UPSTASH_URL || !UPSTASH_TOKEN) {
-        return memoryBoardState;
+    if (UPSTASH_URL && UPSTASH_TOKEN) {
+        try {
+            const response = await fetch(UPSTASH_URL, {
+                method: 'POST',
+                headers: {
+                    Authorization: `Bearer ${UPSTASH_TOKEN}`,
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify(['GET', BAKE_BOARD_KEY])
+            });
+
+            const data = await response.json();
+            if (data && data.result) {
+                const parsed = JSON.parse(data.result);
+                memoryBoardState = {
+                    cookieBakeStatus: parsed.cookieBakeStatus || {},
+                    extraCookies: Array.isArray(parsed.extraCookies) ? parsed.extraCookies : []
+                };
+            }
+        } catch (err) {
+            console.warn('⚠️ Could not load bake board from Upstash:', err.message);
+        }
     }
 
-    try {
-        const response = await fetch(UPSTASH_URL, {
-            method: 'POST',
-            headers: {
-                Authorization: `Bearer ${UPSTASH_TOKEN}`,
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify(['GET', BAKE_BOARD_KEY])
-        });
+    // Automatically move finished oven batches to On Hand
+    const nowMs = Date.now();
+    let changed = false;
 
-        const data = await response.json();
-        if (data && data.result) {
-            const parsed = JSON.parse(data.result);
-            memoryBoardState = {
-                cookieBakeStatus: parsed.cookieBakeStatus || {},
-                extraCookies: Array.isArray(parsed.extraCookies) ? parsed.extraCookies : []
-            };
+    Object.keys(memoryBoardState.cookieBakeStatus || {}).forEach(id => {
+        const entry = memoryBoardState.cookieBakeStatus[id];
+        if (entry?.readyAt && new Date(entry.readyAt).getTime() <= nowMs) {
+            if ((entry.inOven || 0) > 0) {
+                entry.onHand = (entry.onHand || 0) + entry.inOven;
+                entry.inOven = 0;
+            }
+            entry.readyAt = null;
+            changed = true;
         }
-    } catch (err) {
-        console.warn('⚠️ Could not load bake board from Upstash:', err.message);
+    });
+
+    if (changed) {
+        await saveBoardState(memoryBoardState);
     }
 
     return memoryBoardState;
@@ -843,6 +861,27 @@ app.get('/', async (req, res) => {
         populateSquareDropdown();
         renderSummary();
         renderBakerControls();
+
+        setInterval(async () => {
+            const nowMs = Date.now();
+            const hasExpiredTimer = cookies.some(
+                c => c.readyAt && new Date(c.readyAt).getTime() <= nowMs
+            );
+
+            if (hasExpiredTimer) {
+                try {
+                    const res = await fetch('/api/cookie-status');
+                    const data = await res.json();
+                    if (data.cookies) {
+                        cookies = data.cookies;
+                        renderSummary();
+                        renderBakerControls();
+                    }
+                } catch (err) {
+                    console.warn('Auto-refresh failed:', err);
+                }
+            }
+        }, 15000);
     </script>
 </body>
 </html>`);
