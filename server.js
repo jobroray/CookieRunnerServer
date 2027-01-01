@@ -582,7 +582,7 @@ app.post('/api/cookie-status', async (req, res) => {
 // ==========================================
 // RENDER LIVE STATUS + BAKER CONTROLS (/)
 // ==========================================
-app.get('/', async (req, res) => {
+app.get('/orders', async (req, res) => {
     try {
         const locationResult = await squareClient.locationsApi.retrieveLocation(process.env.SQUARE_LOCATION_ID);
         const businessHours = locationResult.result.location.businessHours?.periods || [];
@@ -1022,7 +1022,7 @@ app.get('/', async (req, res) => {
 // ==========================================
 // COMBINED TRAILER STOCK + BAKER HUB (/trailer)
 // ==========================================
-app.get('/trailer', async (req, res) => {
+app.get(['/', '/trailer'], async (req, res) => {
     try {
         const [trailerData, boardState, squareExtras] = await Promise.all([
             getTrailerStockData(),
