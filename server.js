@@ -30,7 +30,7 @@ const squareClient = new Client({
 });
 
 const TRAILER_LOCATION_ID = process.env.TRAILER_LOCATION_ID || 'L66D1K7RT0XMF';
-const LOW_STOCK_THRESHOLD = 5;
+const LOW_STOCK_THRESHOLD = 3;
 
 // ==========================================
 // SCHEDULING HELPERS
