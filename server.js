@@ -1491,6 +1491,18 @@ app.get(['/', '/trailer'], async (req, res) => {
 
         <!-- TAB 1: TRAILER STOCK -->
         <div class="tab-panel active" id="panel-trailer">
+            <div style="background: #ffffff; border-radius: 18px; padding: 14px 16px; margin-bottom: 14px; box-shadow: 0 2px 8px rgba(0,0,0,0.05); border: 1px solid #f3f4f6;">
+                <div style="font-size: 0.84rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: #6b7280; margin-bottom: 10px;">Website Trailer Status</div>
+                <input id="clock-location" type="text" placeholder="Location (optional)" style="width: 100%; padding: 9px 12px; margin-bottom: 8px; border-radius: 10px; border: 1px solid #d1d5db; font-family: inherit; font-size: 0.92rem;" />
+                <input id="clock-hours" type="text" placeholder="Hours (e.g. Until 7 PM)" style="width: 100%; padding: 9px 12px; margin-bottom: 8px; border-radius: 10px; border: 1px solid #d1d5db; font-family: inherit; font-size: 0.92rem;" />
+                <input id="clock-message" type="text" placeholder="Custom message (special events, etc.)" style="width: 100%; padding: 9px 12px; margin-bottom: 10px; border-radius: 10px; border: 1px solid #d1d5db; font-family: inherit; font-size: 0.92rem;" />
+                <button id="clock-toggle-btn" style="width: 100%; padding: 13px; font-family: inherit; font-size: 1rem; font-weight: 700; border: none; border-radius: 12px; color: #ffffff; background: #9ca3af; cursor: pointer; margin-bottom: 8px;">
+                    Loading...
+                </button>
+                <button id="clock-save-msg-btn" style="width: 100%; padding: 9px; font-family: inherit; font-size: 0.86rem; font-weight: 600; border: 1px solid #d1d5db; border-radius: 10px; background: #ffffff; color: #374151; cursor: pointer;">
+                    Update Message Only
+                </button>
+            </div>
             <div class="stats-grid">
                 <div class="stat-card total">
                     <div class="stat-num" id="stat-total">${trailerData.summary.totalInTrailer}</div>
@@ -1904,6 +1916,62 @@ app.get(['/', '/trailer'], async (req, res) => {
                 btn.textContent = 'Refresh';
             }
         }
+
+        // Website Trailer Open/Closed Toggle
+        let trailerIsOpen = false;
+
+        function renderClockBtn() {
+            const btn = document.getElementById('clock-toggle-btn');
+            if (!btn) return;
+            btn.textContent = trailerIsOpen ? 'TRAILER IS OUT — Tap to Clock Out' : 'TRAILER CLOSED — Tap to Clock In';
+            btn.style.background = trailerIsOpen ? '#dc2626' : '#15803d';
+        }
+
+        async function loadTrailerStatus() {
+            try {
+                const res = await fetch('/api/trailer-status');
+                const data = await res.json();
+                trailerIsOpen = Boolean(data.open);
+                document.getElementById('clock-location').value = data.location || '';
+                document.getElementById('clock-hours').value = data.hours || '';
+                document.getElementById('clock-message').value = data.message || '';
+                renderClockBtn();
+            } catch (err) {
+                console.warn('Could not load trailer status:', err);
+            }
+        }
+
+        async function saveTrailerStatus(nextOpen) {
+            const btn = document.getElementById('clock-toggle-btn');
+            const saveMsgBtn = document.getElementById('clock-save-msg-btn');
+            btn.disabled = true;
+            saveMsgBtn.disabled = true;
+            try {
+                const res = await fetch('/api/trailer-status', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        open: nextOpen,
+                        location: document.getElementById('clock-location').value,
+                        hours: document.getElementById('clock-hours').value,
+                        message: document.getElementById('clock-message').value
+                    })
+                });
+                if (res.ok) {
+                    trailerIsOpen = nextOpen;
+                    renderClockBtn();
+                }
+            } catch (err) {
+                alert('Could not update trailer status.');
+            } finally {
+                btn.disabled = false;
+                saveMsgBtn.disabled = false;
+            }
+        }
+
+        document.getElementById('clock-toggle-btn').addEventListener('click', () => saveTrailerStatus(!trailerIsOpen));
+        document.getElementById('clock-save-msg-btn').addEventListener('click', () => saveTrailerStatus(trailerIsOpen));
+        loadTrailerStatus();
 
         // Init
         if (window.location.hash === '#baker') {
