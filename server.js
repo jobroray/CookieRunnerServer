@@ -1474,7 +1474,10 @@ app.get(['/', '/trailer'], async (req, res) => {
 <body>
     <div class="top-bar">
         <h1 class="brand">Cookie Runner</h1>
-        <button class="refresh-btn" id="refresh-btn" onclick="refreshAll()">Refresh</button>
+        <div style="display: flex; gap: 8px; align-items: center;">
+            <button class="refresh-btn" id="sound-btn" onclick="toggleSound()">Sound: Off</button>
+            <button class="refresh-btn" id="refresh-btn" onclick="refreshAll()">Refresh</button>
+        </div>
     </div>
 
     <div class="container">
@@ -1901,21 +1904,73 @@ app.get(['/', '/trailer'], async (req, res) => {
             saveUpdate({ action: 'resetAll' });
         }
 
+        let soundEnabled = false;
+        let audioCtx = null;
+
+        function getStockSignature(data) {
+            return (data?.items || []).map(i => i.id + ':' + i.qty).sort().join('|');
+        }
+
+        function playPing() {
+            if (!soundEnabled) return;
+            try {
+                if (!audioCtx) {
+                    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+                    audioCtx = new AudioContextClass();
+                }
+                if (audioCtx.state === 'suspended') {
+                    audioCtx.resume();
+                }
+                const now = audioCtx.currentTime;
+                const osc = audioCtx.createOscillator();
+                const gain = audioCtx.createGain();
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(880, now);
+                osc.frequency.setValueAtTime(1174.66, now + 0.12);
+                gain.gain.setValueAtTime(0.25, now);
+                gain.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
+                osc.connect(gain);
+                gain.connect(audioCtx.destination);
+                osc.start(now);
+                osc.stop(now + 0.45);
+            } catch (err) {
+                console.warn('Audio ping failed:', err);
+            }
+        }
+
+        function toggleSound() {
+            soundEnabled = !soundEnabled;
+            const btn = document.getElementById('sound-btn');
+            btn.textContent = soundEnabled ? 'Sound: On' : 'Sound: Off';
+            btn.style.background = soundEnabled ? 'rgba(255,255,255,0.4)' : 'rgba(255,255,255,0.22)';
+            if (soundEnabled) playPing();
+        }
+
         async function refreshAll() {
             const btn = document.getElementById('refresh-btn');
             btn.textContent = 'Syncing...';
             try {
+                const prevSig = getStockSignature(trailerData);
                 const [tRes, cRes] = await Promise.all([
                     fetch('/api/trailer-stock'),
                     fetch('/api/cookie-status')
                 ]);
                 const tData = await tRes.json();
                 const cData = await cRes.json();
-                if (tData && tData.items) trailerData = tData;
+                if (tData && tData.items) {
+                    const nextSig = getStockSignature(tData);
+                    trailerData = tData;
+                    if (prevSig && nextSig !== prevSig) {
+                        playPing();
+                    }
+                }
                 if (cData && cData.cookies) cookies = cData.cookies;
                 renderTrailer();
                 renderBakerSummary();
-                renderBakerControls();
+                const isTypingInBaker = document.activeElement && document.activeElement.closest('#baker-list');
+                if (!isTypingInBaker) {
+                    renderBakerControls();
+                }
                 const nowStr = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
                 document.getElementById('updated-at').textContent = 'Updated ' + nowStr;
             } catch (err) {
@@ -1924,6 +1979,8 @@ app.get(['/', '/trailer'], async (req, res) => {
                 btn.textContent = 'Refresh';
             }
         }
+
+        setInterval(refreshAll, 1 * 60 * 1000);
 
         // Website Trailer Open/Closed Toggle
         let trailerIsOpen = false;
