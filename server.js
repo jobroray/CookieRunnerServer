@@ -1491,16 +1491,24 @@ app.get(['/', '/trailer'], async (req, res) => {
 
         <!-- TAB 1: TRAILER STOCK -->
         <div class="tab-panel active" id="panel-trailer">
-            <div style="background: #ffffff; border-radius: 18px; padding: 14px 16px; margin-bottom: 14px; box-shadow: 0 2px 8px rgba(0,0,0,0.05); border: 1px solid #f3f4f6;">
-                <div style="font-size: 0.84rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: #6b7280; margin-bottom: 10px;">Website Trailer Status</div>
-                <input id="clock-location" type="text" placeholder="Location (optional)" style="width: 100%; padding: 9px 12px; margin-bottom: 8px; border-radius: 10px; border: 1px solid #d1d5db; font-family: inherit; font-size: 0.92rem;" />
-                <input id="clock-hours" type="text" placeholder="Hours (e.g. Until 7 PM)" style="width: 100%; padding: 9px 12px; margin-bottom: 8px; border-radius: 10px; border: 1px solid #d1d5db; font-family: inherit; font-size: 0.92rem;" />
-                <input id="clock-message" type="text" placeholder="Custom message (special events, etc.)" style="width: 100%; padding: 9px 12px; margin-bottom: 10px; border-radius: 10px; border: 1px solid #d1d5db; font-family: inherit; font-size: 0.92rem;" />
-                <button id="clock-toggle-btn" style="width: 100%; padding: 13px; font-family: inherit; font-size: 1rem; font-weight: 700; border: none; border-radius: 12px; color: #ffffff; background: #9ca3af; cursor: pointer; margin-bottom: 8px;">
-                    Loading...
-                </button>
-                <button id="clock-save-msg-btn" style="width: 100%; padding: 9px; font-family: inherit; font-size: 0.86rem; font-weight: 600; border: 1px solid #d1d5db; border-radius: 10px; background: #ffffff; color: #374151; cursor: pointer;">
-                    Update Message Only
+            <div id="clock-card" style="background: #ffffff; border-radius: 18px; padding: 14px 16px; margin-bottom: 14px; box-shadow: 0 2px 8px rgba(0,0,0,0.05); border: 2px solid #e5e7eb; transition: background 0.2s, border-color 0.2s;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
+                    <span style="font-size: 0.84rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: #4b5563;">Website Trailer Status</span>
+                    <span id="clock-status-pill" style="font-size: 0.78rem; font-weight: 700; padding: 4px 10px; border-radius: 999px; background: #e5e7eb; color: #4b5563;">Loading...</span>
+                </div>
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px;">
+                    <button id="clock-open-btn" style="padding: 12px; font-family: inherit; font-size: 0.95rem; font-weight: 700; border: 2px solid #d1d5db; border-radius: 12px; background: #ffffff; color: #6b7280; cursor: pointer;">
+                        Open (Out Now)
+                    </button>
+                    <button id="clock-closed-btn" style="padding: 12px; font-family: inherit; font-size: 0.95rem; font-weight: 700; border: 2px solid #d1d5db; border-radius: 12px; background: #ffffff; color: #6b7280; cursor: pointer;">
+                        Closed
+                    </button>
+                </div>
+                <input id="clock-location" type="text" placeholder="Location (optional)" style="width: 100%; padding: 9px 12px; margin-bottom: 8px; border-radius: 10px; border: 1px solid #d1d5db; background: #ffffff; font-family: inherit; font-size: 0.92rem;" />
+                <input id="clock-hours" type="text" placeholder="Hours (e.g. Until 7 PM)" style="width: 100%; padding: 9px 12px; margin-bottom: 8px; border-radius: 10px; border: 1px solid #d1d5db; background: #ffffff; font-family: inherit; font-size: 0.92rem;" />
+                <input id="clock-message" type="text" placeholder="Custom message (overrides location/hours)" style="width: 100%; padding: 9px 12px; margin-bottom: 10px; border-radius: 10px; border: 1px solid #d1d5db; background: #ffffff; font-family: inherit; font-size: 0.92rem;" />
+                <button id="clock-save-msg-btn" style="width: 100%; padding: 10px; font-family: inherit; font-size: 0.88rem; font-weight: 600; border: 1px solid #d1d5db; border-radius: 10px; background: #ffffff; color: #1f2937; cursor: pointer;">
+                    Save Details
                 </button>
             </div>
             <div class="stats-grid">
@@ -1920,11 +1928,44 @@ app.get(['/', '/trailer'], async (req, res) => {
         // Website Trailer Open/Closed Toggle
         let trailerIsOpen = false;
 
-        function renderClockBtn() {
-            const btn = document.getElementById('clock-toggle-btn');
-            if (!btn) return;
-            btn.textContent = trailerIsOpen ? 'TRAILER IS OUT — Tap to Clock Out' : 'TRAILER CLOSED — Tap to Clock In';
-            btn.style.background = trailerIsOpen ? '#dc2626' : '#15803d';
+        function renderClockUI() {
+            const card = document.getElementById('clock-card');
+            const pill = document.getElementById('clock-status-pill');
+            const openBtn = document.getElementById('clock-open-btn');
+            const closedBtn = document.getElementById('clock-closed-btn');
+            if (!card || !pill || !openBtn || !closedBtn) return;
+
+            if (trailerIsOpen) {
+                card.style.background = '#f0fdf4';
+                card.style.borderColor = '#16a34a';
+
+                pill.textContent = '● LIVE: TRAILER OUT';
+                pill.style.background = '#16a34a';
+                pill.style.color = '#ffffff';
+
+                openBtn.style.background = '#15803d';
+                openBtn.style.color = '#ffffff';
+                openBtn.style.borderColor = '#15803d';
+
+                closedBtn.style.background = '#ffffff';
+                closedBtn.style.color = '#6b7280';
+                closedBtn.style.borderColor = '#d1d5db';
+            } else {
+                card.style.background = '#ffffff';
+                card.style.borderColor = '#e5e7eb';
+
+                pill.textContent = '● CLOSED';
+                pill.style.background = '#e5e7eb';
+                pill.style.color = '#4b5563';
+
+                closedBtn.style.background = '#374151';
+                closedBtn.style.color = '#ffffff';
+                closedBtn.style.borderColor = '#374151';
+
+                openBtn.style.background = '#ffffff';
+                openBtn.style.color = '#6b7280';
+                openBtn.style.borderColor = '#d1d5db';
+            }
         }
 
         async function loadTrailerStatus() {
@@ -1935,16 +1976,18 @@ app.get(['/', '/trailer'], async (req, res) => {
                 document.getElementById('clock-location').value = data.location || '';
                 document.getElementById('clock-hours').value = data.hours || '';
                 document.getElementById('clock-message').value = data.message || '';
-                renderClockBtn();
+                renderClockUI();
             } catch (err) {
                 console.warn('Could not load trailer status:', err);
             }
         }
 
         async function saveTrailerStatus(nextOpen) {
-            const btn = document.getElementById('clock-toggle-btn');
+            const openBtn = document.getElementById('clock-open-btn');
+            const closedBtn = document.getElementById('clock-closed-btn');
             const saveMsgBtn = document.getElementById('clock-save-msg-btn');
-            btn.disabled = true;
+            openBtn.disabled = true;
+            closedBtn.disabled = true;
             saveMsgBtn.disabled = true;
             try {
                 const res = await fetch('/api/trailer-status', {
@@ -1959,17 +2002,19 @@ app.get(['/', '/trailer'], async (req, res) => {
                 });
                 if (res.ok) {
                     trailerIsOpen = nextOpen;
-                    renderClockBtn();
+                    renderClockUI();
                 }
             } catch (err) {
                 alert('Could not update trailer status.');
             } finally {
-                btn.disabled = false;
+                openBtn.disabled = false;
+                closedBtn.disabled = false;
                 saveMsgBtn.disabled = false;
             }
         }
 
-        document.getElementById('clock-toggle-btn').addEventListener('click', () => saveTrailerStatus(!trailerIsOpen));
+        document.getElementById('clock-open-btn').addEventListener('click', () => saveTrailerStatus(true));
+        document.getElementById('clock-closed-btn').addEventListener('click', () => saveTrailerStatus(false));
         document.getElementById('clock-save-msg-btn').addEventListener('click', () => saveTrailerStatus(trailerIsOpen));
         loadTrailerStatus();
 
@@ -3065,6 +3110,32 @@ app.get('/api/trailer-status', async (req, res) => {
                 memoryTrailerStatus = JSON.parse(data.result);
             }
         }
+
+        // Auto clock-out at midnight Central Time
+        if (memoryTrailerStatus.open && memoryTrailerStatus.updatedAt) {
+            const lastDate = moment(memoryTrailerStatus.updatedAt).tz(LOCATION_TIMEZONE).format('YYYY-MM-DD');
+            const todayDate = moment().tz(LOCATION_TIMEZONE).format('YYYY-MM-DD');
+
+            if (lastDate !== todayDate) {
+                memoryTrailerStatus = {
+                    ...memoryTrailerStatus,
+                    open: false,
+                    updatedAt: new Date().toISOString()
+                };
+
+                if (UPSTASH_URL && UPSTASH_TOKEN) {
+                    await fetch(UPSTASH_URL, {
+                        method: 'POST',
+                        headers: {
+                            Authorization: `Bearer ${UPSTASH_TOKEN}`,
+                            'Content-Type': 'application/json'
+                        },
+                        body: JSON.stringify(['SET', TRAILER_STATUS_KEY, JSON.stringify(memoryTrailerStatus)])
+                    });
+                }
+            }
+        }
+
         res.json(memoryTrailerStatus);
     } catch (err) {
         console.error('❌ Error reading trailer status:', err);
