@@ -1154,9 +1154,42 @@ app.get(['/', '/trailer'], async (req, res) => {
         /* Summary Stats Grid */
         .stats-grid {
             display: grid;
-            grid-template-columns: repeat(3, 1fr);
+            grid-template-columns: 1fr 1fr;
             gap: 10px;
             margin-bottom: 14px;
+        }
+        .stat-card.total {
+            grid-column: 1 / -1;
+            display: flex;
+            align-items: baseline;
+            justify-content: center;
+            gap: 8px;
+            padding: 14px 16px;
+        }
+        .stat-total-text {
+            font-size: 1.05rem;
+            font-weight: 700;
+            color: #374151;
+        }
+        .stat-card.low,
+        .stat-card.out {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 10px;
+            padding: 12px 14px;
+            text-align: left;
+        }
+        .stat-divider {
+            width: 1.5px;
+            height: 26px;
+            background: #e5e7eb;
+            flex-shrink: 0;
+        }
+        .stat-card.low .stat-label,
+        .stat-card.out .stat-label {
+            margin-top: 0;
+            line-height: 1.2;
         }
         .stat-card {
             background: #ffffff;
@@ -1516,16 +1549,18 @@ app.get(['/', '/trailer'], async (req, res) => {
             </div>
             <div class="stats-grid">
                 <div class="stat-card total">
-                    <div class="stat-num" id="stat-total">${trailerData.summary.totalInTrailer}</div>
-                    <div class="stat-label">In Trailer</div>
+                    <span class="stat-num" id="stat-total">${trailerData.summary.totalInTrailer}</span>
+                    <span class="stat-total-text">Cookies in Trailer</span>
                 </div>
                 <div class="stat-card low">
                     <div class="stat-num" id="stat-low">${trailerData.summary.lowStockCount}</div>
-                    <div class="stat-label">Low (1–${LOW_STOCK_THRESHOLD})</div>
+                    <div class="stat-divider"></div>
+                    <div class="stat-label">Flavors w/ Low Stock (≤${LOW_STOCK_THRESHOLD})</div>
                 </div>
                 <div class="stat-card out">
                     <div class="stat-num" id="stat-out">${trailerData.summary.outOfStockCount}</div>
-                    <div class="stat-label">Sold Out</div>
+                    <div class="stat-divider"></div>
+                    <div class="stat-label">Flavors Sold Out</div>
                 </div>
             </div>
 
@@ -1729,12 +1764,15 @@ app.get(['/', '/trailer'], async (req, res) => {
                 const onHandHtml = c.onHand > 0 ? '<span class="pill-green">' + c.onHand + '</span>' : '<span class="muted">0</span>';
                 const inOvenHtml = c.inOven > 0 ? '<span class="pill-amber">' + c.inOven + '</span>' : '<span class="muted">0</span>';
                 const readyHtml = c.readyAt ? formatReadyTime(c.readyAt) : '<span class="muted">-</span>';
-                return '<tr><td><strong>' + escapeHtml(c.name) + '</strong></td><td>' + onHandHtml + '</td><td>' + inOvenHtml + '</td><td>' + readyHtml + '</td></tr>';
+                const sentBtnHtml = c.onHand > 0
+                    ? '<button style="background:#c8232c; color:#ffffff; border:none; padding:5px 10px; border-radius:8px; font-family:inherit; font-size:0.78rem; font-weight:700; cursor:pointer; white-space:nowrap;" onclick="sentToTrailer(\\'' + c.id + '\\')">Sent</button>'
+                    : '<span class="muted">-</span>';
+                return '<tr><td><strong>' + escapeHtml(c.name) + '</strong></td><td>' + onHandHtml + '</td><td>' + inOvenHtml + '</td><td>' + readyHtml + '</td><td>' + sentBtnHtml + '</td></tr>';
             }).join('');
 
             container.innerHTML =
                 '<div class="board-card"><table class="board-table">' +
-                '<thead><tr><th>Cookie</th><th>On Hand</th><th>In Oven</th><th>Ready</th></tr></thead>' +
+                '<thead><tr><th>Cookie</th><th>On Hand</th><th>In Oven</th><th>Ready</th><th>Sent to Trailer?</th></tr></thead>' +
                 '<tbody>' + rows + '</tbody>' +
                 '</table></div>';
         }
@@ -1786,7 +1824,10 @@ app.get(['/', '/trailer'], async (req, res) => {
                         '</div>' +
                         '<div class="control-row">' +
                             '<span class="ready-tag">' + readyText + '</span>' +
-                            '<button class="out-btn" ' + (c.inOven === 0 ? 'disabled' : '') + ' onclick="outOfOven(\\'' + c.id + '\\')">Out of Oven</button>' +
+                            '<div style="display:flex; gap:8px; flex-wrap:wrap;">' +
+                                '<button class="out-btn" style="' + (c.onHand > 0 ? 'background:#c8232c;' : '') + '" ' + (c.onHand === 0 ? 'disabled' : '') + ' onclick="sentToTrailer(\\'' + c.id + '\\')">Sent to Trailer</button>' +
+                                '<button class="out-btn" ' + (c.inOven === 0 ? 'disabled' : '') + ' onclick="outOfOven(\\'' + c.id + '\\')">Out of Oven</button>' +
+                            '</div>' +
                         '</div>' +
                     '</div>'
                 ) : '';
@@ -1896,6 +1937,16 @@ app.get(['/', '/trailer'], async (req, res) => {
             renderBakerSummary();
             renderBakerControls();
             saveUpdate({ id, action: 'outOfOven' });
+        }
+
+        function sentToTrailer(id) {
+            const item = cookies.find(c => c.id === id);
+            if (!item || item.onHand === 0) return;
+            if (!confirm('Send ' + item.onHand + ' ' + item.name + ' to the trailer? (Clears Kitchen On Hand)')) return;
+            item.onHand = 0;
+            renderBakerSummary();
+            renderBakerControls();
+            saveUpdate({ id, onHand: 0 });
         }
 
         function resetAllCookies() {
