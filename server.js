@@ -2973,9 +2973,76 @@ app.post('/api/webhooks/square', async (req, res) => {
         console.error('❌ Square webhook error:', error.message, error.errors || '');
     }
 });
+// ==========================================
+// TRAILER OPEN / CLOSED STATUS (UPSTASH REDIS)
+// ==========================================
+const TRAILER_STATUS_KEY = 'cookie_runner_trailer_status';
+let memoryTrailerStatus = { open: false, location: '', hours: '', message: '', updatedAt: null };
+
+app.get('/api/trailer-status', async (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cache-Control', 'no-store');
+    try {
+        if (UPSTASH_URL && UPSTASH_TOKEN) {
+            const response = await fetch(UPSTASH_URL, {
+                method: 'POST',
+                headers: {
+                    Authorization: `Bearer ${UPSTASH_TOKEN}`,
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify(['GET', TRAILER_STATUS_KEY])
+            });
+            const data = await response.json();
+            if (data && data.result) {
+                memoryTrailerStatus = JSON.parse(data.result);
+            }
+        }
+        res.json(memoryTrailerStatus);
+    } catch (err) {
+        console.error('❌ Error reading trailer status:', err);
+        res.status(500).json({ error: 'Failed to load trailer status' });
+    }
+});
+
+app.post('/api/trailer-status', async (req, res) => {
+    try {
+        const { open, location = '', hours = '', message = '', pin } = req.body;
+
+        if (process.env.TRAILER_PIN && pin !== process.env.TRAILER_PIN) {
+            return res.status(401).json({ error: 'Invalid PIN' });
+        }
+
+        const status = {
+            open: Boolean(open),
+            location: String(location).trim(),
+            hours: String(hours).trim(),
+            message: String(message).trim(),
+            updatedAt: new Date().toISOString()
+        };
+
+        memoryTrailerStatus = status;
+
+        if (UPSTASH_URL && UPSTASH_TOKEN) {
+            await fetch(UPSTASH_URL, {
+                method: 'POST',
+                headers: {
+                    Authorization: `Bearer ${UPSTASH_TOKEN}`,
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify(['SET', TRAILER_STATUS_KEY, JSON.stringify(status)])
+            });
+        }
+
+        res.json(status);
+    } catch (err) {
+        console.error('❌ Error saving trailer status:', err);
+        res.status(500).json({ error: 'Failed to save trailer status' });
+    }
+});
 
 // START SERVER
 const PORT = process.env.PORT || 3000;
+
 app.listen(PORT, '0.0.0.0', () => {
     console.log(`Cookie Runner backend is live on http://localhost:${PORT}`);
 });
