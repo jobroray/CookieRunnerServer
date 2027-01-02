@@ -233,6 +233,7 @@ async function getTrailerStockData() {
 
     const nowMs = Date.now();
     const ONE_HOUR_MS = 60 * 60 * 1000;
+    const todayDate = moment().tz(LOCATION_TIMEZONE).format('YYYY-MM-DD');
 
     const items = [];
 
@@ -279,6 +280,11 @@ async function getTrailerStockData() {
                 soldOutAt &&
                 (nowMs - new Date(soldOutAt).getTime()) <= ONE_HOUR_MS
             );
+            const soldOutToday = Boolean(
+                qty <= 0 &&
+                soldOutAt &&
+                moment(soldOutAt).tz(LOCATION_TIMEZONE).format('YYYY-MM-DD') === todayDate
+            );
 
             items.push({
                 id: v.id,
@@ -288,6 +294,7 @@ async function getTrailerStockData() {
                 qty,
                 isSoldOut: qty <= 0,
                 isRecentlySoldOut,
+                soldOutToday,
                 soldOutAt,
                 stockStatus
             });
@@ -1668,6 +1675,14 @@ app.get(['/', '/trailer'], async (req, res) => {
             renderTrailer();
         }
 
+        function formatTimeAgo(iso) {
+            const totalMins = Math.max(1, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
+            if (totalMins < 60) return totalMins + 'm ago';
+            const hrs = Math.floor(totalMins / 60);
+            const mins = totalMins % 60;
+            return mins > 0 ? hrs + 'h ' + mins + 'm ago' : hrs + 'h ago';
+        }
+
         function buildCookieCardHtml(item) {
             let cardClass = 'in-stock';
             let pillClass = 'pill-live';
@@ -1680,8 +1695,11 @@ app.get(['/', '/trailer'], async (req, res) => {
             } else if (item.stockStatus === 'out_of_stock' && item.isRecentlySoldOut) {
                 cardClass = 'sold-out recent-sold-out';
                 pillClass = 'pill-recent-out';
-                const minsAgo = Math.max(1, Math.round((Date.now() - new Date(item.soldOutAt).getTime()) / 60000));
-                stockLabel = 'Sold Out • ' + minsAgo + 'm ago';
+                stockLabel = 'Sold Out • ' + formatTimeAgo(item.soldOutAt);
+            } else if (item.stockStatus === 'out_of_stock' && item.soldOutToday) {
+                cardClass = 'sold-out';
+                pillClass = 'pill-zero';
+                stockLabel = 'Sold Out • ' + formatTimeAgo(item.soldOutAt);
             } else if (item.stockStatus === 'out_of_stock') {
                 cardClass = 'sold-out';
                 pillClass = 'pill-zero';
@@ -1742,7 +1760,13 @@ app.get(['/', '/trailer'], async (req, res) => {
                 .sort((a, b) => new Date(b.soldOutAt) - new Date(a.soldOutAt));
             const lowItems = items.filter(i => i.stockStatus === 'low_stock');
             const inItems = items.filter(i => i.stockStatus === 'in_stock');
-            const outItems = items.filter(i => i.stockStatus === 'out_of_stock' && !i.isRecentlySoldOut);
+            const outItems = items
+                .filter(i => i.stockStatus === 'out_of_stock' && !i.isRecentlySoldOut)
+                .sort((a, b) => {
+                    if (a.soldOutToday !== b.soldOutToday) return a.soldOutToday ? -1 : 1;
+                    if (a.soldOutAt && b.soldOutAt) return new Date(b.soldOutAt) - new Date(a.soldOutAt);
+                    return a.name.localeCompare(b.name);
+                });
 
             let html = '';
             if (recentOutItems.length > 0) {
