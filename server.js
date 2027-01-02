@@ -1763,16 +1763,15 @@ app.get(['/', '/trailer'], async (req, res) => {
             const rows = active.map(c => {
                 const onHandHtml = c.onHand > 0 ? '<span class="pill-green">' + c.onHand + '</span>' : '<span class="muted">0</span>';
                 const inOvenHtml = c.inOven > 0 ? '<span class="pill-amber">' + c.inOven + '</span>' : '<span class="muted">0</span>';
-                const readyHtml = c.readyAt ? formatReadyTime(c.readyAt) : '<span class="muted">-</span>';
                 const sentBtnHtml = c.onHand > 0
                     ? '<button style="background:#c8232c; color:#ffffff; border:none; padding:5px 10px; border-radius:8px; font-family:inherit; font-size:0.78rem; font-weight:700; cursor:pointer; white-space:nowrap;" onclick="sentToTrailer(\\'' + c.id + '\\')">Sent</button>'
                     : '<span class="muted">-</span>';
-                return '<tr><td><strong>' + escapeHtml(c.name) + '</strong></td><td>' + onHandHtml + '</td><td>' + inOvenHtml + '</td><td>' + readyHtml + '</td><td>' + sentBtnHtml + '</td></tr>';
+                return '<tr><td><strong>' + escapeHtml(c.name) + '</strong></td><td>' + onHandHtml + '</td><td>' + inOvenHtml + '</td><td>' + sentBtnHtml + '</td></tr>';
             }).join('');
 
             container.innerHTML =
                 '<div class="board-card"><table class="board-table">' +
-                '<thead><tr><th>Cookie</th><th>On Hand</th><th>In Oven</th><th>Ready</th><th>Sent to Trailer?</th></tr></thead>' +
+                '<thead><tr><th>Cookie</th><th>On Hand</th><th>In Oven</th><th>Sent to Trailer?</th></tr></thead>' +
                 '<tbody>' + rows + '</tbody>' +
                 '</table></div>';
         }
