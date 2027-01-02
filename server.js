@@ -214,6 +214,7 @@ async function getTrailerStockData() {
     });
 
     const countMap = {};
+    const updatedAtMap = {};
     let invCursor = undefined;
     do {
         const invRes = await squareClient.inventoryApi.batchRetrieveInventoryCounts({
@@ -223,9 +224,15 @@ async function getTrailerStockData() {
         });
         (invRes.result.counts || []).forEach(c => {
             countMap[c.catalogObjectId] = Number(c.quantity) || 0;
+            if (c.calculatedAt) {
+                updatedAtMap[c.catalogObjectId] = c.calculatedAt;
+            }
         });
         invCursor = invRes.result.cursor;
     } while (invCursor);
+
+    const nowMs = Date.now();
+    const ONE_HOUR_MS = 60 * 60 * 1000;
 
     const items = [];
 
@@ -266,6 +273,13 @@ async function getTrailerStockData() {
                 stockStatus = 'low_stock';
             }
 
+            const soldOutAt = (qty <= 0 && updatedAtMap[v.id]) ? updatedAtMap[v.id] : null;
+            const isRecentlySoldOut = Boolean(
+                qty <= 0 &&
+                soldOutAt &&
+                (nowMs - new Date(soldOutAt).getTime()) <= ONE_HOUR_MS
+            );
+
             items.push({
                 id: v.id,
                 name: displayName,
@@ -273,6 +287,8 @@ async function getTrailerStockData() {
                 imageUrl,
                 qty,
                 isSoldOut: qty <= 0,
+                isRecentlySoldOut,
+                soldOutAt,
                 stockStatus
             });
         });
@@ -1264,6 +1280,17 @@ app.get(['/', '/trailer'], async (req, res) => {
             align-items: center;
         }
         .section-heading.low-title { color: #b45309; }
+        .section-heading.recent-out-title { color: #b91c1c; }
+        .cookie-card.recent-sold-out {
+            background: #fef2f2;
+            color: #991b1b;
+            box-shadow: none;
+            border: 2px solid #fca5a5;
+        }
+        .pill-recent-out {
+            background: #fee2e2;
+            color: #b91c1c;
+        }
 
         /* App-Style Cookie Cards */
         .cookie-card {
@@ -1650,6 +1677,11 @@ app.get(['/', '/trailer'], async (req, res) => {
                 cardClass = 'low-stock';
                 pillClass = 'pill-low';
                 stockLabel = 'Low • ' + item.qty + ' left';
+            } else if (item.stockStatus === 'out_of_stock' && item.isRecentlySoldOut) {
+                cardClass = 'sold-out recent-sold-out';
+                pillClass = 'pill-recent-out';
+                const minsAgo = Math.max(1, Math.round((Date.now() - new Date(item.soldOutAt).getTime()) / 60000));
+                stockLabel = 'Sold Out • ' + minsAgo + 'm ago';
             } else if (item.stockStatus === 'out_of_stock') {
                 cardClass = 'sold-out';
                 pillClass = 'pill-zero';
@@ -1705,11 +1737,18 @@ app.get(['/', '/trailer'], async (req, res) => {
                 return;
             }
 
+            const recentOutItems = items
+                .filter(i => i.stockStatus === 'out_of_stock' && i.isRecentlySoldOut)
+                .sort((a, b) => new Date(b.soldOutAt) - new Date(a.soldOutAt));
             const lowItems = items.filter(i => i.stockStatus === 'low_stock');
             const inItems = items.filter(i => i.stockStatus === 'in_stock');
-            const outItems = items.filter(i => i.stockStatus === 'out_of_stock');
+            const outItems = items.filter(i => i.stockStatus === 'out_of_stock' && !i.isRecentlySoldOut);
 
             let html = '';
+            if (recentOutItems.length > 0) {
+                html += '<div class="section-heading recent-out-title">Recently Sold Out (' + recentOutItems.length + ')</div>';
+                html += recentOutItems.map(buildCookieCardHtml).join('');
+            }
             if (lowItems.length > 0) {
                 html += '<div class="section-heading low-title">Low Stock (' + lowItems.length + ')</div>';
                 html += lowItems.map(buildCookieCardHtml).join('');
