@@ -1550,7 +1550,7 @@ app.get(['/', '/trailer'], async (req, res) => {
             <div class="stats-grid">
                 <div class="stat-card total">
                     <span class="stat-num" id="stat-total">${trailerData.summary.totalInTrailer}</span>
-                    <span class="stat-total-text">Cookies in Trailer</span>
+                    <span class="stat-total-text" id="stat-total-label">Cookies in Stock (${trailerData.summary.inStockCount + trailerData.summary.lowStockCount} flavors)</span>
                 </div>
                 <div class="stat-card low">
                     <div class="stat-num" id="stat-low">${trailerData.summary.lowStockCount}</div>
@@ -1676,8 +1676,13 @@ app.get(['/', '/trailer'], async (req, res) => {
         }
 
         function renderTrailer() {
-            const summary = trailerData.summary || { totalInTrailer: 0, lowStockCount: 0, outOfStockCount: 0 };
+            const summary = trailerData.summary || { totalInTrailer: 0, inStockCount: 0, lowStockCount: 0, outOfStockCount: 0 };
+            const availableFlavors = (summary.inStockCount || 0) + (summary.lowStockCount || 0);
             document.getElementById('stat-total').textContent = summary.totalInTrailer;
+            const totalLabelEl = document.getElementById('stat-total-label');
+            if (totalLabelEl) {
+                totalLabelEl.textContent = 'Cookies in Stock (' + availableFlavors + ' ' + (availableFlavors === 1 ? 'flavor' : 'flavors') + ')';
+            }
             document.getElementById('stat-low').textContent = summary.lowStockCount;
             document.getElementById('stat-out').textContent = summary.outOfStockCount;
             document.getElementById('badge-trailer-total').textContent = summary.totalInTrailer;
@@ -1972,17 +1977,23 @@ app.get(['/', '/trailer'], async (req, res) => {
                     audioCtx.resume();
                 }
                 const now = audioCtx.currentTime;
-                const osc = audioCtx.createOscillator();
-                const gain = audioCtx.createGain();
-                osc.type = 'sine';
-                osc.frequency.setValueAtTime(880, now);
-                osc.frequency.setValueAtTime(1174.66, now + 0.12);
-                gain.gain.setValueAtTime(0.25, now);
-                gain.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
-                osc.connect(gain);
-                gain.connect(audioCtx.destination);
-                osc.start(now);
-                osc.stop(now + 0.45);
+                const pitchMult = Math.pow(2, 3 / 12); // +3 semitones
+                const notes = [523.25, 659.25, 783.99, 1046.5, 1318.51];
+
+                notes.forEach((freq, idx) => {
+                    const start = now + idx * 0.065;
+                    const osc = audioCtx.createOscillator();
+                    const gain = audioCtx.createGain();
+                    osc.type = 'sine';
+                    osc.frequency.setValueAtTime(freq * pitchMult, start);
+                    gain.gain.setValueAtTime(0.001, start);
+                    gain.gain.linearRampToValueAtTime(0.2, start + 0.015);
+                    gain.gain.exponentialRampToValueAtTime(0.001, start + 0.35);
+                    osc.connect(gain);
+                    gain.connect(audioCtx.destination);
+                    osc.start(start);
+                    osc.stop(start + 0.36);
+                });
             } catch (err) {
                 console.warn('Audio ping failed:', err);
             }
